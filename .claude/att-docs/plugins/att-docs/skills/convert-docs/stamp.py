@@ -462,6 +462,10 @@ def from_embedded(sources: list[Path]) -> Found | None:
     return None
 
 
+UNIQUE_ID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+VERSION_LABEL = re.compile(r"\d+\.\d+")
+
+
 def sharepoint_url(path: str, host: str) -> str:
     """The address that opens a library document.
 
@@ -477,6 +481,22 @@ def sharepoint_line(name: str, path: str, host: str) -> str:
     """The provenance line linking one source to its library document on `host`."""
     text = re.sub(r"([\[\]\\])", r"\\\1", name)
     return f"- SharePoint: [{text}]({sharepoint_url(path, host)})"
+
+
+def identity_lines(unique_id: str | None, label: str | None) -> list[str]:
+    """The provenance lines naming the exact SharePoint file and version of a download.
+
+    `unique_id` is the file's UniqueId GUID and `label` its version label, such as `8.0`.
+    Readers match the line names `- UniqueId: ` and `- SharePoint version: ` exactly. A
+    value that does not read as a GUID or as `major.minor` is left out, so a block never
+    carries a line a reader would skip.
+    """
+    lines = []
+    if unique_id and UNIQUE_ID.fullmatch(unique_id):
+        lines.append(f"- UniqueId: {unique_id.lower()}")
+    if label and VERSION_LABEL.fullmatch(label):
+        lines.append(f"- SharePoint version: {label}")
+    return lines
 
 
 def pages_line(layout: pages.Layout, missed: list[int], unread: int = 0) -> str:
@@ -507,6 +527,7 @@ def provenance(
     sharepoint: dict[str, str] | None = None,
     paged: str | None = None,
     host: str = "",
+    identity: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> str:
     """Walks the ladder and renders the provenance block.
 
@@ -525,7 +546,10 @@ def provenance(
 
     `sharepoint` maps a source file name to its server-relative path in the library,
     and each one found gets a line linking to it on `host`. `paged` is the rendered
-    Pages line.
+    Pages line. `identity` maps a source file name to the SharePoint UniqueId and version
+    label the download recorded, either of which may be None; each one present gets its
+    own line under that source's SharePoint line, and a source the download recorded
+    neither for gets none.
     """
     readable = readable or sources
     revised, version = from_revision_table(markdown)
@@ -564,6 +588,7 @@ def provenance(
         if source.name in (sharepoint or {}):
             name = library.get(source.name, source.name)
             lines.append(sharepoint_line(name, sharepoint[source.name], host))
+            lines.extend(identity_lines(*(identity or {}).get(source.name, (None, None))))
     lines.append(f"- Revised: {revised.render() if revised else NOT_STATED}")
     lines.append(f"- Version: {version.render() if version else NOT_STATED}")
     screen = screen_of(sources[0].name)
@@ -658,6 +683,14 @@ def main() -> int:
         help="the server-relative library path of a source, repeatable",
     )
     parser.add_argument(
+        "--sharepoint-id", action="append", default=[], metavar="FILE=GUID",
+        help="the SharePoint UniqueId of a source, repeatable",
+    )
+    parser.add_argument(
+        "--sharepoint-version", action="append", default=[], metavar="FILE=LABEL",
+        help="the SharePoint version label of a source, repeatable",
+    )
+    parser.add_argument(
         "--pages-from", help="the file the document's pages are counted from",
     )
     parser.add_argument(
@@ -685,6 +718,10 @@ def main() -> int:
         if path
     }
 
+    ids = dict(pair.split("=", 1) for pair in args.sharepoint_id if "=" in pair)
+    labels = dict(pair.split("=", 1) for pair in args.sharepoint_version if "=" in pair)
+    identity = {name: (ids.get(name), labels.get(name)) for name in ids.keys() | labels.keys()}
+
     sources = [Path(value) for value in args.source]
     readable = [Path(value) for value in args.properties_from] or sources
     body = clean(Path(args.markdown).read_text(encoding="utf-8", errors="replace"))
@@ -707,7 +744,7 @@ def main() -> int:
                   f" {len(placed.missed)} not found in the text")
     block = provenance(
         body, sources, args.converted, readable, args.origin, library, sharepoint,
-        paged, host,
+        paged, host, identity,
     )
 
     Path(args.out).write_text(f"# {title}\n\n{block}\n\n{marked}", encoding="utf-8")

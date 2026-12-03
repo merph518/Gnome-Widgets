@@ -404,7 +404,11 @@ library path into `<library-map>`, replacing any earlier row for the same
 folder and file name and dropping the rows whose file is in neither its folder
 nor `_done`. A Future row names its folder as `<SUITE>/Future`. `<converter>`
 reads it to give each converted file a `SharePoint` line linking back to its
-library document, so the table is committed with the downloads.
+library document, so the table is committed with the downloads. The scan page also
+reports each changed or new file's SharePoint UniqueId and version label, and `place`
+writes them as the row's fourth and fifth fields, so `<converter>` can add a `UniqueId`
+and a `SharePoint version` line beside the `SharePoint` line. A scan that reported
+neither leaves the row with its path alone.
 
 `place` drops a changed document whose own last-saved date is no later than
 its conversion: the site's Modified time moved without an edit. The drop is

@@ -145,6 +145,22 @@ class Lookup(Configured):
         self.assertEqual([n["suite"] for n in out["new"]], ["ALPHA"])
         self.assertEqual(out["not_found"], ["3 - Gone.doc"])
 
+    def test_a_reported_id_and_label_ride_on_the_item(self) -> None:
+        text = self.report(("Process%20Description", "2%20-%20Other.doc",
+                            "2026-10-13T08%3A00%3A00Z", "100", "ALPHA"))
+        text = text.replace("WALKED", "IDENT|Process%20Description|2%20-%20Other.doc|"
+                            "3f2504e0-4f89-11d3-9a0c-0305e82c3301|8.0\nWALKED")
+        item = DOCWATCH.lookup(text, ["2 - Other.doc"])["new"][0]
+        self.assertEqual((item["unique_id"], item["version_label"]),
+                         ("3f2504e0-4f89-11d3-9a0c-0305e82c3301", "8.0"))
+
+    def test_a_report_with_no_ident_rows_leaves_the_item_as_it_was(self) -> None:
+        text = self.report(("Process%20Description", "2%20-%20Other.doc",
+                            "2026-10-13T08%3A00%3A00Z", "100", "ALPHA"))
+        item = DOCWATCH.lookup(text, ["2 - Other.doc"])["new"][0]
+        self.assertNotIn("unique_id", item)
+        self.assertNotIn("version_label", item)
+
     def test_a_walk_that_did_not_finish_is_not_read_as_not_found(self) -> None:
         out = DOCWATCH.lookup("DOCWATCH-BEGIN\nSESSION|expired\nDOCWATCH-END", ["1 - Home.doc"])
         self.assertEqual((out["readable"], out["not_found"], out["session"]),
@@ -218,6 +234,42 @@ class FutureFolder(Configured):
             "SPEC\t2-Agency.doc\t/x/2 - Agency.doc",
             "SPEC/Future\t1-Home.doc\t/x/1 - Home.doc",
         ])
+
+    def place_one(self, **extra) -> list[str]:
+        downloads = self.repo / "downloads"
+        downloads.mkdir(exist_ok=True)
+        (downloads / "1 - Home.doc").write_bytes(b"doc")
+        item = {"suite": "SPEC", "folder": "Spec:", "modified": "2026-10-20T00:00:00Z",
+                "converted": "2026-01-01", "name": "1 - Home.doc", "url": "/x/1 - Home.doc",
+                "replaces": "converted/SPEC/1-Home.md", **extra}
+        DOCWATCH.place({"changed": [item], "new": []}, downloads, True, self.repo)
+        return (self.repo / "inbox" / "library.tsv").read_text(encoding="utf-8").splitlines()[1:]
+
+    def test_place_records_the_id_and_label_after_the_path(self) -> None:
+        rows = self.place_one(unique_id="3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+                              version_label="8.0")
+        self.assertEqual(rows, [
+            "SPEC\t1-Home.doc\t/x/1 - Home.doc\t3f2504e0-4f89-11d3-9a0c-0305e82c3301\t8.0"])
+
+    def test_place_writes_a_hyphen_for_a_missing_id_before_a_label(self) -> None:
+        self.assertEqual(self.place_one(version_label="8.0"),
+                         ["SPEC\t1-Home.doc\t/x/1 - Home.doc\t-\t8.0"])
+
+    def test_place_records_only_the_path_when_nothing_was_reported(self) -> None:
+        self.assertEqual(self.place_one(), ["SPEC\t1-Home.doc\t/x/1 - Home.doc"])
+
+    def test_a_later_place_keeps_the_id_columns_of_the_rows_already_there(self) -> None:
+        self.place_one(unique_id="3f2504e0-4f89-11d3-9a0c-0305e82c3301", version_label="8.0")
+        (self.repo / "downloads" / "2 - Agency.doc").write_bytes(b"doc")
+        item = {"suite": "SPEC", "folder": "Spec:", "modified": "2026-10-20T00:00:00Z",
+                "converted": "2026-01-01", "name": "2 - Agency.doc", "url": "/x/2 - Agency.doc",
+                "replaces": "converted/SPEC/2-Agency.md"}
+        DOCWATCH.place({"changed": [item], "new": []}, self.repo / "downloads", True, self.repo)
+        rows = (self.repo / "inbox" / "library.tsv").read_text(encoding="utf-8").splitlines()[1:]
+        self.assertEqual(rows[0],
+                         "SPEC\t1-Home.doc\t/x/1 - Home.doc\t"
+                         "3f2504e0-4f89-11d3-9a0c-0305e82c3301\t8.0")
+        self.assertEqual(rows[1], "SPEC\t2-Agency.doc\t/x/2 - Agency.doc")
 
     def test_place_refuses_a_future_name_outside_the_batch(self) -> None:
         with self.assertRaises(SystemExit):
