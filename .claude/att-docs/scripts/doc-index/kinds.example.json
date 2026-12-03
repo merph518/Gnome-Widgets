@@ -1,0 +1,16 @@
+{
+  "kinds": [
+    { "prefix": "docs/apps/", "kind": "app", "suite": true },
+    {
+      "prefix": "docs/SIRs/",
+      "kind": "sir",
+      "suite": true,
+      "number": "^SIR_(\\d+)_",
+      "statuses": ["likely-valid", "possible", "valid", "invalid", "raised", "migrated",
+        "retested"]
+    },
+    { "prefix": "docs/investigations/", "kind": "investigation" },
+    { "prefix": "docs/adr/", "kind": "adr" },
+    { "prefix": ".claude/", "kind": "skill" }
+  ]
+}

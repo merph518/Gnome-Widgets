@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.32.7](https://github.com/merph518/Overmind-Mod/compare/v0.32.6...v0.32.7) (2026-12-03)
+
+
+### Features
+
+* doc-index serves any consumer from its vendored copy ([#126](https://github.com/merph518/Overmind-Mod/issues/126)) ([0f903fa](https://github.com/merph518/Overmind-Mod/commit/0f903fa9e8d46548f160498f521e4424bb1a0089))
+* move the doc-index document search into Overmind for consumers to pin ([#126](https://github.com/merph518/Overmind-Mod/issues/126)) ([9391d4a](https://github.com/merph518/Overmind-Mod/commit/9391d4a91b8aa2a2092313ea73444e10c5a19ad5))
+
+
+### Bug Fixes
+
+* doc-index build refuses a kinds file the search would refuse ([#126](https://github.com/merph518/Overmind-Mod/issues/126)) ([8831a77](https://github.com/merph518/Overmind-Mod/commit/8831a7790281a0a9a077388706e3e4920411f4ae))
+
 ## [0.32.6](https://github.com/merph518/Overmind-Mod/compare/v0.32.5...v0.32.6) (2026-12-03)
 
 

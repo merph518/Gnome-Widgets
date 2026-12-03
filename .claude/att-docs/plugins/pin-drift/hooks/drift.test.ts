@@ -247,7 +247,7 @@ test('a result is partial when a release or pin pull request read failed', () =>
 test('the band names the pending release and each consumer behind, in listed order', () => {
   const two = drift(
     [
-      pin('ATT-Test-Pack-Gen', 'v0.32.3'),
+      pin('WorkflowMgmt', 'v0.32.3'),
       pin('Laundry-Bot', 'v0.31.4'),
       pin('personal', 'v0.30.0'),
     ],

@@ -29,7 +29,7 @@ type Setup = {
 
 const ok = (stdout: string): Answer => ({ exitCode: 0, stdout })
 const ALL = [
-  'ATT-Test-Pack-Gen',
+  'WorkflowMgmt',
   'Laundry-Bot',
   'personal',
   'Gnome-Widgets',
