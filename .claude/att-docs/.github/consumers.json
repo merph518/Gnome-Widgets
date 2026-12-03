@@ -1,9 +1,9 @@
 {
   "consumers": [
-    "ATT-Test-Pack-Gen",
     "Gnome-Widgets",
     "Laundry-Bot",
     "Playwright-Testing",
+    "WorkflowMgmt",
     "personal"
   ]
 }

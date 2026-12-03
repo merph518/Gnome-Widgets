@@ -76,6 +76,8 @@ docs/<subject>/                   documents that have no place in the AZDO repos
 scripts/                          repository scripts, their tests, and the session guard
 scripts/consumer/                 the consumer sync, check, lock converter and wrapper
                                   templates; they ship in every snapshot
+scripts/doc-index/                the document search a consumer runs over its own
+                                  Markdown, and the session note that points to it
 scripts/pin/                      opens the pin-move pull requests in the consumers
 .gitattributes                    line-ending rules, vendored with every snapshot
 package.json                      dependencies the shared scripts import
@@ -202,7 +204,8 @@ before any call.
 ## Requirements
 
 The scripts need `python3`, `bash`, and Node with this repository's `package.json`
-dependencies installed. `convert-docs` also needs `pandoc`.
+dependencies installed. `convert-docs` also needs `pandoc`. The document search in
+`scripts/doc-index/` needs Node 22.13 or later, for `node:sqlite`.
 
 ## Tests
 
@@ -276,6 +279,14 @@ desktop runner. `docs/runners/RunnerRegistration.md` says how to stage the files
    or the link has no target. The general document also links `README.md`,
    `plugins/general` and `plugins/att-docs/skills`; a pruned copy without one of them
    has a dead link in the document, which breaks nothing.
+5. **Search the documents.** `scripts/doc-index/` builds a local index of the consuming
+   repository's tracked Markdown and returns the best matching sections as line ranges:
+   `node .claude/att-docs/scripts/doc-index/search.mjs "<query>"`. The repository
+   imports its session note into `CLAUDE.md` with
+   `@.claude/att-docs/scripts/doc-index/session-note.md`, and sets its own document
+   kinds in `.claude/doc-index.json`. Its
+   [README](scripts/doc-index/README.md) says where the database lives and how the
+   kinds are set.
 
 The repository name is read from the lock, so a move or rename of this repository
 changes one line there. A lock that still names an earlier location moves to the new
