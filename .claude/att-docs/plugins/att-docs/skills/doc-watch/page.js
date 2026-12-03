@@ -37,6 +37,16 @@
   // carry double spaces, so every field is URI-encoded and joined with a bar, which
   // SharePoint does not allow in a name.
   const emit = (...fields) => lines.push(fields.map((f) => encodeURIComponent(f)).join('|'));
+  // The UniqueId and version label of each file the report names, by folder and name. A
+  // row of one file is emitted with the row that names the file, so the row shapes above
+  // stay as they are: IDENT|folder|name|UniqueId|label.
+  const identities = new Map();
+  const ident = (folder, name) => {
+    const found = identities.get(`${folder}|${name}`);
+    if (found && (found[0] || found[1])) {
+      emit('IDENT', folder, name, found[0] || '', found[1] || '');
+    }
+  };
   const report = () => {
     document.body.innerHTML = '';
     const main = document.createElement('main');
@@ -138,7 +148,8 @@
     const view = `<View Scope="${scope}"><Query><Where><Eq>`
       + '<FieldRef Name="FSObjType"/><Value Type="Integer">0</Value></Eq></Where></Query>'
       + '<ViewFields><FieldRef Name="FileRef"/><FieldRef Name="Modified"/>'
-      + '<FieldRef Name="File_x0020_Size"/></ViewFields>'
+      + '<FieldRef Name="File_x0020_Size"/><FieldRef Name="UniqueId"/>'
+      + '<FieldRef Name="_UIVersionString"/></ViewFields>'
       + '<RowLimit Paged="TRUE">5000</RowLimit></View>';
     const rows = [];
     let paging;
@@ -160,7 +171,7 @@
       if (body['odata.error']) throw new Error(body['odata.error'].message.value);
       for (const row of body.Row) {
         const path = qualify(key, row.FileRef.slice(lib.length + 1));
-        rows.push([path, row.Modified, row.File_x0020_Size]);
+        rows.push([path, row.Modified, row.File_x0020_Size, row.UniqueId, row._UIVersionString]);
       }
       paging = body.NextHref ? body.NextHref.replace(/^\?/, '') : undefined;
     } while (paging);
@@ -209,6 +220,7 @@
       const classify = ([folder, name, modified, size], day) => {
         if (modified.slice(0, 10) > day) {
           emit('CHANGED', folder, name, modified, size);
+          ident(folder, name);
         } else {
           unchanged += 1;
         }
@@ -221,7 +233,7 @@
           emit('ERROR', root, error.message);
         }
         state.folders += 1;
-        for (const [path, modified, size] of rows) {
+        for (const [path, modified, size, uniqueId, label] of rows) {
           state.files += 1;
           // The library key stays on the folder, so a file at a library root has `Key:`.
           const at = path.indexOf(':') + 1;
@@ -229,6 +241,9 @@
           const name = parts.pop();
           const folder = path.slice(0, at) + parts.join('/');
           const hash = stemHash(name);
+          // SharePoint writes the UniqueId in braces on some views.
+          identities.set(`${folder}|${name}`,
+            [String(uniqueId || '').replace(/[{}]/g, ''), label]);
           const hit = index.get(hash);
           const side = parts.some((part) => SIDE_FOLDER.test(part)) || SIDE_NAME.test(name);
           // The folder a document belongs to: a revision folder, an archive, or a
@@ -247,7 +262,10 @@
           // A lookup reports the exact Modified time of the named documents' current
           // copies, indexed or not, and nothing else.
           if (MODE === 'lookup') {
-            if (NAMES.has(hash)) emit('LOOKUP', folder, name, modified, size, rule || '', side ? 'side' : '');
+            if (NAMES.has(hash)) {
+              emit('LOOKUP', folder, name, modified, size, rule || '', side ? 'side' : '');
+              ident(folder, name);
+            }
             continue;
           }
           if (hit) {
@@ -257,6 +275,7 @@
             const ext = extOf(name);
             if (FORMATS.has(ext)) {
               emit('NEW', folder, name, modified, size, rule);
+              ident(folder, name);
             } else {
               unreadable.set(ext, (unreadable.get(ext) || 0) + 1);
             }

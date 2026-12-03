@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.32.6](https://github.com/merph518/Overmind-Mod/compare/v0.32.5...v0.32.6) (2026-12-03)
+
+
+### Features
+
+* **att-docs:** the provenance block names the SharePoint UniqueId and version ([8484b4f](https://github.com/merph518/Overmind-Mod/commit/8484b4f88e746b4455a7fa042a2d1a64c1644b6c))
+* **att-docs:** the provenance block names the SharePoint UniqueId and version (WorkflowMgmt[#351](https://github.com/merph518/Overmind-Mod/issues/351)) ([f2e4b6c](https://github.com/merph518/Overmind-Mod/commit/f2e4b6c770ef5176515aa83b9431dd80b5815cf6))
+
+
+### Bug Fixes
+
+* doc-impact sorts a change of only in-unit page anchors as layout ([1b8cb49](https://github.com/merph518/Overmind-Mod/commit/1b8cb49c53c74fb41b3950a781a666f675e74904)), closes [#121](https://github.com/merph518/Overmind-Mod/issues/121)
+* doc-impact sorts a change of only in-unit page anchors as layout ([#121](https://github.com/merph518/Overmind-Mod/issues/121)) ([1b608f8](https://github.com/merph518/Overmind-Mod/commit/1b608f8a8ceae6f7d03a0124e3ea1be534993f9e))
+
 ## [0.32.5](https://github.com/merph518/Overmind-Mod/compare/v0.32.4...v0.32.5) (2026-11-19)
 
 

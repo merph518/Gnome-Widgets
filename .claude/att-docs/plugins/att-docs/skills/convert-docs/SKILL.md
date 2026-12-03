@@ -156,6 +156,18 @@ into `<todo-root>` by hand, gets no line; add its row first when the link
 matters. A file renamed off a shared library name (see `<collisions-file>`) is
 looked up under either name.
 
+When the download also recorded the file's SharePoint UniqueId and version label,
+two more lines follow the `SharePoint` line:
+
+```
+- UniqueId: 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+- SharePoint version: 8.0
+```
+
+They come from the same row of `<library-file>`, whose fourth and fifth fields hold
+them (a hyphen stands for an absent UniqueId). A row without them, and a copy converted
+before they were recorded, gets neither line.
+
 A Word, Excel, or PowerPoint link ends in `?web=1`, which opens the document in
 the browser rather than downloading it. A PDF opens in the browser anyway.
 

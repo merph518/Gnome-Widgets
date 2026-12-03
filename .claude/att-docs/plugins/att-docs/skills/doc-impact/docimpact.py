@@ -64,6 +64,11 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 # `\+`, at the start of a line and followed by a space.
 ESCAPED_MARKER = re.compile(r"^(\s*)(?:(\d+)\\([.)])|\\([-*+]))(?=\s)")
 SPACE = re.compile(r"\s+")
+# A page anchor written inside a line rather than on a marker line of its own: in a table
+# row, a list item, a heading, or a paragraph. It says where a page turned, like the marker.
+PAGE_ANCHOR = re.compile(r'<a id="page-\d+"></a>')
+# What is left of a marker line once its anchor is taken out: `*Page 3*`, or the linked form.
+PAGE_LABEL = re.compile(r"^\*(?:Page \d+|\[Page \d+\]\([^)]*\))\*$")
 DASHES = re.compile(r"[-\u2013\u2014_]+")
 
 # Set from the config by configure(). Each is described where configure() sets it.
@@ -229,15 +234,22 @@ def units(text: str) -> list[tuple[str, str]]:
 
     A unit is a heading, a table row, a list item, or a paragraph, with its whitespace
     collapsed, so a paragraph the PDF route wrapped at a different column compares equal.
-    The section is the nearest heading above the unit."""
-    out: list[tuple[str, str]] = []
+    The section is the nearest heading above the unit. Page anchors are left out of both."""
+    return [(section, unit) for section, unit, _ in anchored_units(text)]
+
+
+def anchored_units(text: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """The units of `units`, each with the page anchors taken out of it, in order."""
+    out: list[tuple[str, str, tuple[str, ...]]] = []
     section = ""
     para: list[str] = []
+    para_anchors: list[str] = []
 
     def flush() -> None:
         if para:
-            out.append((section, squash(" ".join(para))))
+            out.append((section, squash(" ".join(para)), tuple(para_anchors)))
             para.clear()
+            para_anchors.clear()
 
     for raw in strip_provenance(text.splitlines()):
         line = raw.rstrip()
@@ -245,6 +257,14 @@ def units(text: str) -> list[tuple[str, str]]:
         # the original is laid out again, and is nothing the document says.
         if PAGE_MARKER.match(line):
             continue
+        anchors = PAGE_ANCHOR.findall(line)
+        if anchors:
+            line = PAGE_ANCHOR.sub("", line).rstrip()
+            # A line that held only anchors, or an anchor and its page label, is a
+            # marker written another way. Only an anchor makes the label a marker: a
+            # bare `*Page 3*` is the document's own text.
+            if not line.strip() or PAGE_LABEL.match(line.strip()):
+                continue
         bare = line.lstrip("> ").rstrip() if line.lstrip().startswith(">") else line
         bare = plain_marker(bare)
         if not bare.strip():
@@ -253,16 +273,18 @@ def units(text: str) -> list[tuple[str, str]]:
         if match := HEADING.match(bare):
             flush()
             section = squash(match.group(2)).strip("*").strip()
-            out.append((section, "#" * len(match.group(1)) + " " + section))
+            out.append((section, "#" * len(match.group(1)) + " " + section, tuple(anchors)))
         elif bare.lstrip().startswith("|"):
             flush()
             if not TABLE_RULE.match(bare.strip()):
-                out.append((section, table_row(bare)))
+                out.append((section, table_row(bare), tuple(anchors)))
         elif LIST_ITEM.match(bare):
             flush()
             para.append(bare.strip())
+            para_anchors.extend(anchors)
         else:
             para.append(bare.strip())
+            para_anchors.extend(anchors)
     flush()
     return out
 
@@ -272,13 +294,19 @@ def rule_changes(old: str | None, new: str | None) -> dict:
     removed document is reviewed whole, so it carries no hunks."""
     if old is None or new is None:
         return {"kind": "added" if old is None else "removed", "hunks": []}
-    a = units(old)
-    b = units(new)
+    full_a = anchored_units(old)
+    full_b = anchored_units(new)
+    a = [(section, unit) for section, unit, _ in full_a]
+    b = [(section, unit) for section, unit, _ in full_b]
     # The PDF route decides from layout alone whether a short line is a heading, so the
     # same line can come back as a heading in one conversion and a paragraph in the next.
     ka = [unit.lstrip("#").strip() for _, unit in a]
     kb = [unit.lstrip("#").strip() for _, unit in b]
     if ka == kb:
+        # Page anchors added, dropped, or moved inside the units change where a page
+        # turns, not what the document says.
+        if [anchors for *_, anchors in full_a] != [anchors for *_, anchors in full_b]:
+            return {"kind": "layout", "hunks": []}
         return {"kind": "unchanged", "hunks": []}
     if SPACE.sub("", "".join(ka)) == SPACE.sub("", "".join(kb)):
         return {"kind": "layout", "hunks": []}

@@ -113,8 +113,12 @@ Each entry in `documents` is one converted document:
 | `dependents` | everything the change reaches, each marked with a `kind` below |
 
 A unit is a heading, a table row, a list item, or a paragraph with its
-whitespace collapsed. `layout` means the words are the same and only the
-paragraph breaks moved; `unchanged` means only the provenance block moved.
+whitespace collapsed. Page anchors (`<a id="page-N"></a>`) are left out of
+a unit, wherever in it they sit, and a line holding only an anchor and its
+`*Page N*` label is skipped like a page marker. `layout` means the words are
+the same and only the paragraph breaks or the page anchors inside the units
+moved; `unchanged` means only the provenance block or the page marker lines
+moved.
 Neither files anything. `reviewed_before` lists the documents an earlier review
 already covered at the same blob.
 

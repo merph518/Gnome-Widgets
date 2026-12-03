@@ -71,3 +71,43 @@ class PagesLineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IdentityLinesTest(unittest.TestCase):
+    ID = "3F2504E0-4F89-11D3-9A0C-0305E82C3301"
+    PATHS = {"A.txt": "/sites/Docs/Lib/A.txt"}
+
+    def block(self, identity):
+        return STAMP.provenance(
+            "text\n", [pathlib.Path("A.txt")], "2026-12-01 10:00Z",
+            sharepoint=self.PATHS, host="https://example.test", identity=identity,
+        ).split("\n")
+
+    def test_a_recorded_id_and_label_follow_the_sharepoint_line(self):
+        lines = self.block({"A.txt": (self.ID, "8.0")})
+        at = next(i for i, line in enumerate(lines) if line.startswith("- SharePoint: "))
+        self.assertEqual(lines[at + 1:at + 3], [
+            "- UniqueId: 3f2504e0-4f89-11d3-9a0c-0305e82c3301", "- SharePoint version: 8.0",
+        ])
+
+    def test_a_source_with_neither_gets_the_block_it_always_did(self):
+        self.assertEqual(self.block(None), self.block({}))
+        self.assertEqual(self.block(None), self.block({"A.txt": (None, None)}))
+        self.assertFalse([line for line in self.block(None) if "UniqueId" in line
+                          or "SharePoint version" in line])
+
+    def test_one_recorded_value_writes_one_line(self):
+        lines = self.block({"A.txt": (None, "2.1")})
+        self.assertIn("- SharePoint version: 2.1", lines)
+        self.assertFalse([line for line in lines if line.startswith("- UniqueId")])
+        self.assertEqual(STAMP.identity_lines(self.ID, None),
+                         ["- UniqueId: 3f2504e0-4f89-11d3-9a0c-0305e82c3301"])
+        self.assertEqual(STAMP.identity_lines(None, "2.1"), ["- SharePoint version: 2.1"])
+
+    def test_a_value_a_reader_would_skip_is_left_out(self):
+        self.assertEqual(STAMP.identity_lines("{not-a-guid}", "draft"), [])
+
+    def test_a_source_with_no_sharepoint_line_gets_no_identity(self):
+        lines = STAMP.provenance("text\n", [pathlib.Path("A.txt")], "2026-12-01",
+                                 identity={"A.txt": (self.ID, "8.0")})
+        self.assertNotIn("UniqueId", lines)

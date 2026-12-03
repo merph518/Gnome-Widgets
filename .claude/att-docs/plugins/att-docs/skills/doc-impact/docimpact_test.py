@@ -67,6 +67,10 @@ required field holds a value.
 """
 
 
+# A page anchor written inside a unit, where convert-docs puts none but a suite may.
+ANCHOR = '<a id="page-12"></a>'
+
+
 def revise(text: str, old: str, new: str) -> str:
     assert old in text, old
     return text.replace(old, new)
@@ -138,6 +142,69 @@ class RuleChanges(unittest.TestCase):
         hunk = docimpact.rule_changes(HEAD, new)["hunks"][0]
         self.assertEqual(hunk["removed"], [])
         self.assertEqual(hunk["added"], ["| 2 | Phone is required. | Enter a phone. |"])
+
+    def test_an_anchor_added_inside_a_table_row_is_layout(self):
+        for new in (revise(HEAD, "| 1 | Age", f"| {ANCHOR}1 | Age"),
+                    revise(HEAD, "| 1 | Age", f"{ANCHOR}| 1 | Age"),
+                    revise(HEAD, "must be an integer", f"must be {ANCHOR}an integer")):
+            result = docimpact.rule_changes(HEAD, new)
+            self.assertEqual(result, {"kind": "layout", "hunks": []}, new)
+            # Removing the anchor again reads the same way.
+            self.assertEqual(docimpact.rule_changes(new, HEAD)["kind"], "layout")
+            # The same anchors on both sides say nothing changed.
+            self.assertEqual(docimpact.rule_changes(new, new)["kind"], "unchanged")
+
+    def test_an_anchor_added_with_a_word_change_is_content(self):
+        new = revise(HEAD, "| 1 | Age input must be an integer above 0.",
+                     f"| {ANCHOR}1 | Age input must be an integer above 5.")
+        result = docimpact.rule_changes(HEAD, new)
+        self.assertEqual(result["kind"], "content")
+        self.assertEqual(len(result["hunks"]), 1)
+        hunk = result["hunks"][0]
+        self.assertEqual(hunk["removed"],
+                         ["| 1 | Age input must be an integer above 0. | Age must be positive. |"])
+        self.assertEqual(hunk["added"],
+                         ["| 1 | Age input must be an integer above 5. | Age must be positive. |"])
+
+    def test_an_anchor_moved_between_rows_is_layout(self):
+        two = revise(HEAD, "| Age must be positive. |\n",
+                     "| Age must be positive. |\n| 2 | Phone is required. | Enter a phone. |\n")
+        old = revise(two, "| 1 | Age", f"| {ANCHOR}1 | Age")
+        new = revise(two, "| 2 | Phone", f"| {ANCHOR}2 | Phone")
+        self.assertEqual(docimpact.rule_changes(old, new), {"kind": "layout", "hunks": []})
+
+    def test_an_anchor_at_the_start_of_a_list_item_or_quote_is_layout(self):
+        old = "## Rules\n\n- A bullet\n\n1. A numbered item\n\n> 2. A quoted item\n"
+        new = (f"## Rules\n\n- {ANCHOR}A bullet\n\n{ANCHOR}1. A numbered item\n\n"
+               f"> {ANCHOR}2. A quoted item\n")
+        self.assertEqual(docimpact.rule_changes(old, new), {"kind": "layout", "hunks": []})
+
+    def test_an_anchor_in_a_rewrapped_paragraph_is_layout(self):
+        new = revise(HEAD, "once every\nrequired field", f"once every required\n{ANCHOR}field")
+        self.assertEqual(docimpact.rule_changes(HEAD, new)["kind"], "layout")
+
+    def test_an_anchor_with_a_provenance_change_is_layout(self):
+        new = revise(HEAD, "Converted: 2026-08-20", "Converted: 2026-09-30")
+        new = revise(new, "| 1 | Age", f"| {ANCHOR}1 | Age")
+        self.assertEqual(docimpact.rule_changes(HEAD, new)["kind"], "layout")
+
+    def test_an_anchor_inside_a_heading_is_layout_and_leaves_the_section_name(self):
+        new = revise(HEAD, "## Validations", f"## {ANCHOR}Validations")
+        self.assertEqual(docimpact.rule_changes(HEAD, new), {"kind": "layout", "hunks": []})
+        changed = revise(new, "an integer above 0.", "an integer above 5.")
+        hunk = docimpact.rule_changes(HEAD, changed)["hunks"][0]
+        self.assertEqual(hunk["section"], "Validations")
+        self.assertEqual(hunk["sections"], ["Validations"])
+
+    def test_a_page_label_line_beside_a_heading_is_unchanged(self):
+        for label in ("*Page 3*", "*[Page 3](https://example.test/Some%20Screen.pdf#page=3)*"):
+            new = revise(HEAD, "## Validations\n",
+                         f'<a id="page-3"></a>{label}\n\n## Validations\n')
+            self.assertEqual(docimpact.rule_changes(HEAD, new)["kind"], "unchanged", label)
+
+    def test_a_page_label_without_an_anchor_is_content(self):
+        new = revise(HEAD, "## Validations\n", "*Page 3*\n\n## Validations\n")
+        self.assertEqual(docimpact.rule_changes(HEAD, new)["kind"], "content")
 
     def test_body_list_right_after_the_block_is_kept(self):
         """A header design can open its body with a list."""
@@ -471,6 +538,11 @@ class RuleRefresh(unittest.TestCase):
 
     def test_layout_only_change_files_nothing(self):
         new = revise(RULE_DOC, "The Save button returns", "The Save button\nreturns")
+        self.assertEqual(self.review(MAPPED, new), [])
+
+    def test_anchor_only_change_files_nothing(self):
+        new = revise(RULE_DOC, "2. The end date", f"2. {ANCHOR}The end date")
+        new = revise(new, "The Save button", f"{ANCHOR}The Save button")
         self.assertEqual(self.review(MAPPED, new), [])
 
     def test_revised_unmapped_document_files_nothing(self):

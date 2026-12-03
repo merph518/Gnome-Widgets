@@ -96,7 +96,9 @@ PICTURES="$WORK/pictures.txt"
 DONE_ROOT="$IN/_done"
 STAGE="$IN/_needs_merge"
 # Where each downloaded document sits in the SharePoint library, written by the
-# doc-watch placement step: a suite, a file name, and the server-relative path.
+# doc-watch placement step: a suite, a file name, and the server-relative path, then
+# the file's UniqueId and version label when the download recorded them. Tabs run
+# together when read, so a missing field is a hyphen.
 LIBRARY_PATHS="$IN/library.tsv"
 
 converted=0
@@ -418,12 +420,19 @@ hyphenated() {
 # The server-relative library path of a source, or nothing when the batch did
 # not come through doc-watch and no path was recorded for it.
 library_path_of() {
-  local suite="$1" file="$2" row_suite row_file row_path
+  library_field_of 3 "$1" "$2"
+}
+
+# One field of a document's row in the library table: 3 is the path, 4 the UniqueId and
+# 5 the version label. A field the row lacks, or writes as a hyphen, is empty.
+library_field_of() {
+  local field="$1" suite="$2" file="$3" row_suite row_file row_path row_id row_label value
   [ -f "$LIBRARY_PATHS" ] || return 0
-  while IFS=$'\t' read -r row_suite row_file row_path; do
+  while IFS=$'\t' read -r row_suite row_file row_path row_id row_label; do
     case "$row_suite" in ''|'#'*) continue ;; esac
     if [ "$row_suite" = "$suite" ] && [ "$row_file" = "$file" ]; then
-      printf '%s' "$row_path"
+      case "$field" in 3) value="$row_path" ;; 4) value="$row_id" ;; *) value="$row_label" ;; esac
+      [ "$value" = "-" ] || printf '%s' "$value"
       return 0
     fi
   done <"$LIBRARY_PATHS"
@@ -678,6 +687,16 @@ for suite_dir in "${suites[@]}"; do
       where="$(library_path_of "$suite" "$(basename "$path")")"
       [ -z "$where" ] && [ -n "$lib" ] && where="$(library_path_of "$suite" "$lib")"
       [ -n "$where" ] && args+=(--sharepoint "$(basename "$path")=$where")
+      # The UniqueId and version label the download recorded, under the same two names.
+      for field in 4 5; do
+        recorded="$(library_field_of "$field" "$suite" "$(basename "$path")")"
+        [ -z "$recorded" ] && [ -n "$lib" ] \
+          && recorded="$(library_field_of "$field" "$suite" "$lib")"
+        [ -z "$recorded" ] && continue
+        flag=--sharepoint-id
+        [ "$field" -eq 5 ] && flag=--sharepoint-version
+        args+=("$flag" "$(basename "$path")=$recorded")
+      done
       # A file downloaded without the spaces of its library name keeps that name
       # for the Source line and the title.
       if [ -z "$lib" ] && [ -n "$where" ] && [ "${where##*/}" != "$(basename "$path")" ]; then

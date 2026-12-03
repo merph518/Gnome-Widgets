@@ -391,6 +391,23 @@ def parse_report(text: str) -> dict[str, list[list[str]]]:
     return groups
 
 
+def identities(groups: dict[str, list[list[str]]]) -> dict[tuple[str, str], dict[str, str]]:
+    """The SharePoint UniqueId and version label the page reported, by folder and name.
+
+    An IDENT row carries either value empty when SharePoint gave none. A file with no row,
+    or an empty value, has no key in its entry, so a report from a page that does not send
+    them reads as before.
+    """
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for folder, name, unique_id, label in (row for row in groups.get("IDENT", [])
+                                           if len(row) >= 4):
+        entry = {key: value for key, value in (("unique_id", unique_id),
+                                               ("version_label", label)) if value}
+        if entry:
+            found[(folder, name)] = entry
+    return found
+
+
 def same_name(rows: list[list[str]], homes: dict[str, dict[str, str]]) -> list[dict]:
     """SAMENAME report lines grouped by stem, one entry per name found in several folders.
 
@@ -421,6 +438,7 @@ def compare(text: str) -> dict:
     # The ignored table: a file name, then "*" for every version or the Modified time to
     # pass over.
     ignored = {(row[0], row[1] if len(row) > 1 else "*") for row in read_tsv(IGNORED)}
+    idents = identities(groups)
     result: dict = {
         "run": dt.date.today().isoformat(),
         "index": (groups.get("INDEX") or [[]])[0],
@@ -458,7 +476,7 @@ def compare(text: str) -> dict:
                 "modified": modified, "size": int(size or 0),
                 "url": library_path(folder, name),
                 "replaces": claim["path"], "converted": claim["converted"],
-                "future": claim["future"],
+                "future": claim["future"], **idents.get((folder, name), {}),
             })
     for folder, name, modified, size, suite in groups.get("NEW", []):
         if (name, "*") in ignored:
@@ -467,7 +485,7 @@ def compare(text: str) -> dict:
         result["new"].append({
             "suite": suite, "name": name, "folder": folder, "modified": modified,
             "size": int(size or 0), "url": library_path(folder, name), "replaces": None,
-            "future": False,
+            "future": False, **idents.get((folder, name), {}),
         })
     missing = (groups.get("MISSING") or [[""]])[0][0].split()
     result["not_listed"] = sorted(
@@ -519,6 +537,7 @@ def lookup(text: str, names: list[str]) -> dict:
         return result
     ignored = {(row[0], row[1] if len(row) > 1 else "*") for row in read_tsv(IGNORED)}
     rows = groups.get("LOOKUP", [])
+    idents = identities(groups)
     grouped = by_stem(build_index())
     homes = read_sources(grouped)
     for wanted in names:
@@ -551,7 +570,7 @@ def lookup(text: str, names: list[str]) -> dict:
             result["new"].append({
                 "suite": rule, "name": name, "folder": folder, "modified": modified,
                 "size": int(size or 0), "url": library_path(folder, name),
-                "replaces": None, "future": False,
+                "replaces": None, "future": False, **idents.get((folder, name), {}),
             })
             continue
         stale = []
@@ -565,6 +584,7 @@ def lookup(text: str, names: list[str]) -> dict:
                         "modified": modified, "size": int(size or 0),
                         "url": library_path(folder, name), "replaces": claim["path"],
                         "converted": claim["converted"], "future": claim["future"],
+                        **idents.get((folder, name), {}),
                     })
         if stale:
             result["changed"].extend(stale)
@@ -801,6 +821,17 @@ def library_paths(repo: Path) -> Path:
     return repo / TODO_ROOT / "library.tsv"
 
 
+def library_identity(unique_id: str | None, label: str | None) -> list[str]:
+    """The extra library.tsv fields for a document: its UniqueId, then its version label.
+
+    Nothing when the download recorded neither. A missing UniqueId before a label is a
+    hyphen, since a shell reads adjacent tabs as one separator.
+    """
+    if not unique_id and not label:
+        return []
+    return [unique_id or "-", *([label] if label else [])]
+
+
 def record_paths(repo: Path, placed: list[dict]) -> None:
     """Add or replace a library.tsv row for each placed document.
 
@@ -810,14 +841,18 @@ def record_paths(repo: Path, placed: list[dict]) -> None:
     path = library_paths(repo)
     todo = repo / TODO_ROOT
     rows = {
-        (row[0], row[1]): row[2] for row in read_tsv(path)
+        (row[0], row[1]): "\t".join(row[2:]) for row in read_tsv(path)
         if len(row) > 2
         and ((todo / row[0] / row[1]).exists() or (todo / "_done" / row[0] / row[1]).exists())
     }
     for item in placed:
-        rows[(todo_folder(item["suite"], item["future"]), hyphenated(item["name"]))] = item["url"]
+        rows[(todo_folder(item["suite"], item["future"]), hyphenated(item["name"]))] = "\t".join([
+            item["url"],
+            *library_identity(item.get("unique_id"), item.get("version_label")),
+        ])
     lines = [
-        "# suite folder, file name, and server-relative library path of each downloaded document",
+        "# suite folder, file name, and server-relative library path of each downloaded document,"
+        " then its SharePoint UniqueId and version label when the download recorded them",
         *(f"{suite}\t{name}\t{url}" for (suite, name), url in sorted(rows.items())),
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
