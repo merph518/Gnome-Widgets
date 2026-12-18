@@ -246,7 +246,9 @@ class MarkerTest(unittest.TestCase):
         text = ("+------+------+\n| Name | Rule |\n+======+======+\n| x    | a. y |\n"
                 "|      | b. z |\n+------+------+\n")
         lines = self.markdown(text)
-        self.assertEqual(lines[-1], "| x    | y; z |")
+        # flatten-tables.lua writes each label into the cell's text, so this
+        # filter has no list left there to label again.
+        self.assertEqual(lines[-1], "| x    | a\\. y; b. z |")
 
     BULLETS = [
         WORD.abstract(1, WORD.level(0, left=720),

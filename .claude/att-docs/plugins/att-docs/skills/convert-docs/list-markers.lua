@@ -26,64 +26,23 @@
 
 local List = require 'pandoc.List'
 
--- The start of a list list-numbers.py made around a paragraph after a sub-list.
--- Word takes a start of 32767 at the most. list-numbers.py holds the same
--- number.
-local UNNUMBERED_START = 32768
+-- The list labels live beside this filter, in list-labels.lua.
+package.path = pandoc.path.directory(PANDOC_SCRIPT_FILE) .. '/?.lua;' .. package.path
+local labels = require 'list-labels'
 
--- The start of the list of empty items list-numbers.py puts after a table inside
--- a list. list-numbers.py holds the same number.
-local RESUMED_START = 65536
-
-local ROMAN = {
-  {1000, 'm'}, {900, 'cm'}, {500, 'd'}, {400, 'cd'}, {100, 'c'}, {90, 'xc'},
-  {50, 'l'}, {40, 'xl'}, {10, 'x'}, {9, 'ix'}, {5, 'v'}, {4, 'iv'}, {1, 'i'},
-}
-
-local function roman(number)
-  local out = ''
-  for _, pair in ipairs(ROMAN) do
-    while number >= pair[1] do
-      out = out .. pair[2]
-      number = number - pair[1]
-    end
-  end
-  return out
-end
-
--- Word letters a list a to z, then aa to zz, then aaa, repeating the letter.
-local function letter(number)
-  local index = (number - 1) % 26
-  local repeats = (number - 1) // 26 + 1
-  return string.rep(string.char(string.byte('a') + index), repeats)
-end
-
-local LABELS = {
-  LowerAlpha = letter,
-  UpperAlpha = function(number) return letter(number):upper() end,
-  LowerRoman = roman,
-  UpperRoman = function(number) return roman(number):upper() end,
-}
-
-local function marker(label, delimiter)
-  if delimiter == 'OneParen' then
-    return label .. ')'
-  elseif delimiter == 'TwoParens' then
-    return '(' .. label .. ')'
-  end
-  return label .. '.'
-end
+local UNNUMBERED_START = labels.UNNUMBERED_START
+local RESUMED_START = labels.RESUMED_START
 
 -- The bullet items for a lettered or roman list, or nil for any other list.
 local function labeled_items(list)
   local attributes = list.listAttributes
-  local label = LABELS[attributes.style]
+  local label = labels.LETTERED[attributes.style]
   if label == nil or attributes.start < 1 then
     return nil
   end
   local items = List:new{}
   for index, item in ipairs(list.content) do
-    local text = marker(label(attributes.start + index - 1), attributes.delimiter)
+    local text = labels.marker(label(attributes.start + index - 1), attributes.delimiter)
     local opening = List:new{pandoc.Str(text)}
     local first = item[1]
     local blocks = List:new{}

@@ -131,7 +131,7 @@ of each finished run is saved beside the ledger as <ledger>.logs/<run-id>.log so
 can be grepped again without another fetch, and the lines printed below its tally as
 <ledger>.logs/<run-id>.errors.
 """
-import fcntl
+import errno
 import json
 import os
 import re
@@ -141,6 +141,14 @@ import sys
 import threading
 import time
 from urllib.parse import quote
+
+# Windows has no fcntl, so a lock there is msvcrt's lock on a file's first byte.
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
+WINDOWS = os.name == 'nt'
 
 MIN_INTERVAL = 180
 PUSH_FALLBACK_INTERVAL = 900
@@ -269,7 +277,7 @@ def job_logs(run_id, job_link=''):
 
 def read_file(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             return f.read().strip()
     except FileNotFoundError:
         return ''
@@ -278,16 +286,64 @@ def read_file(path):
 def write_file(path, text):
     """Replace a file whole, so a reader never sees it half written."""
     tmp = f'{path}.{os.getpid()}.tmp'
-    with open(tmp, 'w') as f:
+    with open(tmp, 'w', encoding='utf-8') as f:
         f.write(text)
-    os.replace(tmp, path)
+    # Windows refuses to replace a file another process has open, which a reader in
+    # read_file holds only for a moment, so the replace is tried again for a while.
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                os.remove(tmp)
+                raise
+            time.sleep(LOCK_RETRY)
 
 
 def locked(path):
     """The ledger's lock, held while a ledger is read and rewritten."""
     lock = open(path + '.lock', 'a')
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    lock_file(lock)
     return lock
+
+
+# How long a waiting lock sleeps between tries on Windows, where no lock call waits for
+# the holder to let go.
+LOCK_RETRY = 0.05
+# How many times write_file tries a replace Windows refuses, LOCK_RETRY apart: two seconds.
+REPLACE_TRIES = 40
+# EDEADLOCK as Windows numbers it. errno.EDEADLOCK holds this platform's number, 35 on Linux.
+EDEADLOCK = 36
+# The errors msvcrt raises for a byte another handle holds.
+HELD = {errno.EACCES, EDEADLOCK}
+
+
+def lock_file(lock, wait=True):
+    """Take the lock on an open lock file. When `wait` is False and another handle holds
+    it, raise BlockingIOError rather than wait."""
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    while True:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as e:
+            if e.errno not in HELD:
+                raise
+            if not wait:
+                raise BlockingIOError(e.errno, 'the lock is held') from e
+        time.sleep(LOCK_RETRY)
+
+
+def unlock_file(lock):
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        return
+    lock.seek(0)
+    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def read_ledger(path):
@@ -667,7 +723,7 @@ def add_checks(path, number, label):
     if row and run.get('status') == 'completed' and row['tally'].endswith(attempt_note(run)):
         print_done(row, path)
         if os.path.exists(saved_log(path, row['run'], 'errors')):
-            with open(saved_log(path, row['run'], 'errors')) as f:
+            with open(saved_log(path, row['run'], 'errors'), encoding='utf-8') as f:
                 print(f.read(), end='')
         return 0
     add(path, run['id'], label or title, run, title=title)
@@ -840,11 +896,11 @@ def finish(path, row, run):
         print(f'{row["label"]}: {missing}, will retry next check')
         return False
     os.makedirs(path + '.logs', exist_ok=True)
-    with open(saved_log(path, row['run']), 'w') as f:
+    with open(saved_log(path, row['run']), 'w', encoding='utf-8') as f:
         f.write(log)
     summary, lines = summarize(run, logs)
     # add-checks prints these again when asked about a run already done.
-    with open(saved_log(path, row['run'], 'errors'), 'w') as f:
+    with open(saved_log(path, row['run'], 'errors'), 'w', encoding='utf-8') as f:
         f.writelines(line + '\n' for line in lines)
     row['state'], row['tally'] = 'done', f'{run["conclusion"]} {summary}{attempt_note(run)}'
     print_done(row, path)
@@ -895,7 +951,7 @@ def installed():
     installed here, and the waiter checks on its timer instead."""
     os.makedirs(PUSH_DIR, exist_ok=True)
     with open(os.path.join(PUSH_DIR, 'extension.lock'), 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_file(lock)
         try:
             if EXTENSION in gh('extension', 'list', timeout=INSTALL_TIMEOUT):
                 return True
@@ -953,7 +1009,7 @@ class Push:
             return False
         if not self.holder:
             try:
-                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(self.lock, wait=False)
             except BlockingIOError:
                 return read_file(self.state) == 'live'
             self.holder = True
@@ -990,20 +1046,31 @@ class Push:
             write_file(self.state, state)
             self.marked = state
 
-    def start(self):
+    def sweep_orphan(self):
+        """Stop a forwarder a waiter left behind when it was killed. True if one stopped.
+        Windows has no pkill, so there an orphan runs on until its own connection drops;
+        halt() stops the whole tree whenever a waiter exits normally."""
+        if WINDOWS:
+            return False
         orphan = f'extensions/gh-webhook/gh-webhook forward --repo {self.repo} '
-        if subprocess.run(['pkill', '-f', orphan]).returncode == 0:
+        try:
+            return subprocess.run(['pkill', '-f', orphan]).returncode == 0
+        except FileNotFoundError:
+            return False
+
+    def start(self):
+        if self.sweep_orphan():
             print('push: stopped a forwarder that outlived its waiter')
         made_here = read_file(self.hook_file)
         if made_here:
             self.retire(made_here)
         self.clear_inactive()
-        # gh runs the extension as a child process, so halt() signals the whole group. The
+        # gh runs the extension as a child process, so halt() stops the whole group. The
         # extension takes the repository only through its own --repo flag.
         self.proc = subprocess.Popen(
             ['gh', 'webhook', 'forward', '--repo', self.repo, '--events', FORWARDED_EVENTS],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True)
+            **new_group())
         self.hook, self.error = None, ''
         self.started = self.checked = time.time()
         self.threads = [threading.Thread(target=self.pump, args=(self.proc.stdout,)),
@@ -1099,8 +1166,13 @@ class Push:
                 else:
                     continue
                 if os.path.exists(self.events) and os.path.getsize(self.events) > EVENTS_ROTATE:
-                    os.replace(self.events, self.events + '.old')
-                with open(self.events, 'a') as f:
+                    try:
+                        os.replace(self.events, self.events + '.old')
+                    except PermissionError:
+                        # Windows refuses the rename while a waiter has the file open.
+                        # The line goes on the end instead, and a later line tries again.
+                        pass
+                with open(self.events, 'a', encoding='utf-8') as f:
                     f.write(json.dumps(line) + '\n')
             # A bad line is skipped: a stopped thread leaves the forwarder blocked on a full pipe.
             except Exception as e:
@@ -1118,15 +1190,25 @@ class Push:
 
     def halt(self):
         """Stop the forwarder's process group and let the threads write what it printed."""
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        if WINDOWS:
+            # taskkill /T stops gh and the extension it started; /F does not wait to ask.
             try:
-                os.killpg(self.proc.pid, sig)
-            except ProcessLookupError:
-                pass
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)],
+                               capture_output=True)
+            except OSError:
+                self.proc.terminate()
             for t in self.threads:
                 t.join(timeout=10)
-            if not any(t.is_alive() for t in self.threads):
-                break
+        else:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(self.proc.pid, sig)
+                except ProcessLookupError:
+                    pass
+                for t in self.threads:
+                    t.join(timeout=10)
+                if not any(t.is_alive() for t in self.threads):
+                    break
         self.proc.wait()
 
     def stop(self):
@@ -1136,7 +1218,7 @@ class Push:
             self.halt()
             self.proc = None
         self.mark('down')
-        fcntl.flock(self.lock, fcntl.LOCK_UN)
+        unlock_file(self.lock)
         self.holder = False
 
     def read(self):
@@ -1202,10 +1284,24 @@ class Push:
             del self.seen[next(iter(self.seen))]
 
 
+def new_group():
+    """The Popen options that start a process in a group of its own, so halt() can stop
+    the forwarder together with what gh started under it."""
+    if WINDOWS:
+        return {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {'start_new_session': True}
+
+
+def exit_on_signals():
+    """Exit cleanly on a stop or a closed terminal. Windows has no hangup signal."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if hasattr(signal, 'SIGHUP'):
+        signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+
+
 def wait(path, interval, every=False):
     push = Push()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+    exit_on_signals()
     before, conflicts = done_rows(path), conflicted_rows(path)
     try:
         if not push.usable:

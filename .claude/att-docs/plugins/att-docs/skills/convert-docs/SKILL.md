@@ -37,7 +37,7 @@ The scripts and the filters ship in this folder: `convert.sh`, `stamp.py`,
 `pages.py`, `slides.py`, `doc_paths.py`, `hidden-text.py`, `doc-lists.py`, `list-numbers.py`,
 `picture-text.py`, `check-list-numbers.py`, `check-shifted-text.py`, `build-words.py`,
 `check-doc-credentials.py`, `drop-images.lua`, `flatten-tables.lua`,
-`list-markers.lua`, and the
+`list-markers.lua`, the label helpers those two filters load, `list-labels.lua`, and the
 config reader `convert_config.py`. A script that needs a root, a host, or a data
 file reads it from `<config>`, given as `--config <file>`, and stops with exit 64
 without one. A path in the file is relative to the git toplevel of the file's
@@ -364,7 +364,9 @@ paragraph, a line break inside a cell, and a cell spanning rows or columns.
 Any one of them makes the writer fall back to a raw `<table>`, so
 `<flatten-tables-filter>` removes them first. Block content in a cell becomes
 one line, with list items kept apart by a semicolon so the boundaries survive,
-and a spanned cell is expanded into the individual cells it covered.
+and a spanned cell is expanded into the individual cells it covered. Each item
+of a numbered or lettered list opens with the label Word draws on it, such as
+`1.`, `a)` or `(iv)`, so a column of item numbers keeps its numbers.
 
 A table nested inside a cell is a fifth. It becomes lines of the outer cell
 separated by `<br>`: whatever precedes it in the cell, such as the table's

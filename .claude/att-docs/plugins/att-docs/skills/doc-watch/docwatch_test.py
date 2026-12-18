@@ -295,6 +295,29 @@ class FutureFolder(Configured):
         )
         self.assertNotIn("old.doc", body)
 
+    def test_issue_body_maps_each_twin_by_name_to_its_own_page(self) -> None:
+        apps = self.repo / "converted" / "SPEC"
+        converted(apps / "Functions.md", "Functions.doc", "2026-01-01")
+        converted(apps / "Functions-Help.md", "Functions.docx", "2026-01-01")
+        self.wait("SPEC/Functions.doc", "SPEC/Functions.docx")
+        (self.repo / "inbox" / "library.tsv").write_text(
+            "SPEC\tFunctions.doc\t/sites/Group/Spec/Design/Designs/Functions.doc\n"
+            "SPEC\tFunctions.docx\t/sites/Group/Spec/Design/Help/Functions.docx\n",
+            encoding="utf-8",
+        )
+        body = DOCWATCH.issue_body(None, self.repo)
+        self.assertIn("`Functions.doc`, modified not recorded, replaces"
+                      " `converted/SPEC/Functions.md`", body)
+        self.assertIn("`Functions.docx`, modified not recorded, replaces"
+                      " `converted/SPEC/Functions-Help.md`", body)
+
+    def test_issue_body_finds_a_twin_by_its_stem(self) -> None:
+        converted(self.repo / "converted" / "SPEC" / "Rates.md", "Rates.doc", "2026-01-01")
+        self.wait("SPEC/Rates.pdf")
+        body = DOCWATCH.issue_body(None, self.repo)
+        self.assertIn("`Rates.pdf`, modified not recorded, replaces"
+                      " `converted/SPEC/Rates.md`", body)
+
     HEADER = DOC_PATHS.GENERATED_PREFIX + "docs/. Edits here are overwritten. -->\n"
 
     def wait(self, *names: str) -> None:
