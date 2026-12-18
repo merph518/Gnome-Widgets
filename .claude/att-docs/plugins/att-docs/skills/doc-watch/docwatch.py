@@ -663,6 +663,22 @@ def in_todo(path: str) -> tuple[str, ...]:
     return Path(path).relative_to(TODO_ROOT).parts
 
 
+def named_claims(index: dict[str, list[dict]], grouped: dict[str, dict],
+                 name: str) -> list[dict]:
+    """The converted files that claim one library file, sorted by path.
+
+    A file whose Source line names this exact file claims it, so a .doc and a .docx that
+    share a stem in different library folders each keep their own page. With no exact claim,
+    every file claiming the stem does, which is how a .pdf twin or a dated revision is found.
+    """
+    group = grouped.get(stem(name).lower())
+    if group is None:
+        return []
+    exact = {c["path"]: c for source in group["names"] if source.lower() == name.lower()
+             for c in index[source]}
+    return sorted((exact or group["claims"]).values(), key=lambda c: c["path"])
+
+
 def todo_files(repo: Path) -> list[str]:
     """Documents waiting in the todo root, outside convert.sh's own _done and _needs_merge.
 
@@ -696,7 +712,8 @@ def issue_body(result: dict | None, repo: Path) -> str:
     `repo` is the checkout whose todo root is listed, so the body can describe the
     download branch before it merges.
     """
-    grouped = by_stem(build_index())
+    index = build_index()
+    grouped = by_stem(index)
     pending = {
         (item["suite"], hyphenated(item["name"])): item
         for item in (result or {}).get("changed", []) + (result or {}).get("new", [])
@@ -718,8 +735,7 @@ def issue_body(result: dict | None, repo: Path) -> str:
             item["name"] if item
             else library_names.get((todo_folder(suite, future), name), name)
         )
-        group = grouped.get(stem(library_name).lower())
-        claims = sorted(group["claims"].values(), key=lambda c: c["path"]) if group else []
+        claims = named_claims(index, grouped, library_name)
         row = f"- [ ] {suite}: `{name}`, modified {modified}"
         if future:
             row += f", **not migrated, converts into `{APPS_ROOT}/{suite}/{FUTURE}/`**"

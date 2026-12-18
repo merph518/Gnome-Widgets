@@ -106,5 +106,70 @@ class NestedTableTest(unittest.TestCase):
         ])
 
 
+def numbered(num_id, text=""):
+    """A paragraph Word numbers; with no text, Word draws only the number."""
+    run = f"<w:r><w:t>{text}</w:t></w:r>" if text else ""
+    return (f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num_id}"/>'
+            f"</w:numPr></w:pPr>{run}</w:p>")
+
+
+# One list definition per number format the cases use: 1 digits, 2 letters
+# closed by a parenthesis, 3 digits from 5, 4 upper roman in parentheses, 5 a
+# level Word draws no number on, 6 letters from 0.
+NUMBERING = [
+    WORD.abstract(1, WORD.level(0)),
+    WORD.abstract(2, WORD.level(0, "lowerLetter", "%1)")),
+    WORD.abstract(3, WORD.level(0, start=5)),
+    WORD.abstract(4, WORD.level(0, "upperRoman", "(%1)")),
+    WORD.abstract(5, WORD.level(0, "none", "")),
+    WORD.abstract(6, WORD.level(0, "lowerLetter", start=0)),
+    *(WORD.num(n, n) for n in range(1, 7)),
+]
+
+
+@unittest.skipUnless(shutil.which("pandoc"), "pandoc is not installed")
+class NumberedCellTest(unittest.TestCase):
+    """A cell holding a list Word numbers keeps the number Word draws. The
+    writer escapes a number that opens a cell, as it does one typed there."""
+
+    def setUp(self):
+        self.work = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.work)
+
+    def rows(self, *rows) -> list[str]:
+        source = self.work / "in.docx"
+        WORD.docx(source, [table(texts("Item #", "Name"), *rows)], NUMBERING)
+        return convert(source)[2:]
+
+    def test_an_empty_numbered_cell_is_its_number_counting_on_down_the_rows(self):
+        self.assertEqual(self.rows([cell(numbered(1)), cell(WORD.para("Alpha"))],
+                                   [cell(numbered(1)), cell(WORD.para("Beta"))]),
+                         ["| 1\\.     | Alpha |", "| 2\\.     | Beta  |"])
+
+    def test_a_numbered_item_with_text_opens_with_its_number(self):
+        self.assertEqual(self.rows([cell(numbered(1, "Check the date")), cell(WORD.para("x"))]),
+                         ["| 1\\. Check the date | x    |"])
+
+    def test_a_list_that_starts_past_one_keeps_its_start(self):
+        self.assertEqual(self.rows([cell(numbered(3)), cell(WORD.para("x"))],
+                                   [cell(numbered(3)), cell(WORD.para("y"))]),
+                         ["| 5\\.     | x    |", "| 6\\.     | y    |"])
+
+    def test_letters_and_roman_numerals_keep_their_style_and_delimiter(self):
+        self.assertEqual(self.rows([cell(numbered(2, "one"), numbered(2, "two")),
+                                    cell(numbered(4, "first"))]),
+                         ["| a\\) one; b) two | \\(I\\) first |"])
+
+    def test_a_level_drawn_without_a_number_gets_no_label(self):
+        self.assertEqual(self.rows([cell(numbered(5, "plain")), cell(WORD.para("x"))]),
+                         ["| plain   | x    |"])
+
+    def test_letters_from_zero_fall_back_to_the_digit(self):
+        self.assertEqual(self.rows([cell(numbered(6, "zero")), cell(WORD.para("x"))]),
+                         ["| 0\\. zero | x    |"])
+
+
 if __name__ == "__main__":
     unittest.main()

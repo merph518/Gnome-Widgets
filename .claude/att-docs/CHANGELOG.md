@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.32.8](https://github.com/merph518/Overmind-Mod/compare/v0.32.7...v0.32.8) (2026-12-18)
+
+
+### Bug Fixes
+
+* catchup.py runs on Windows ([#118](https://github.com/merph518/Overmind-Mod/issues/118)) ([f8b7622](https://github.com/merph518/Overmind-Mod/commit/f8b7622c0fc7def2ac8a35e0dd5b155b398ac589))
+* **convert-docs:** keep Word's number on a list in a table cell ([47ec1e6](https://github.com/merph518/Overmind-Mod/commit/47ec1e66f92c1496f03c84b82bdd0480bef20c54))
+* **convert-docs:** keep Word's number on a list in a table cell ([8f04020](https://github.com/merph518/Overmind-Mod/commit/8f04020e417d29fd2184a5e4e23f3bee1eed0a98))
+* doc-watch maps a waiting document to the page naming its file ([#119](https://github.com/merph518/Overmind-Mod/issues/119)) ([345b8df](https://github.com/merph518/Overmind-Mod/commit/345b8df36b151442eaec0db6e89bb71179efeb93))
+
 ## [0.32.7](https://github.com/merph518/Overmind-Mod/compare/v0.32.6...v0.32.7) (2026-12-03)
 
 

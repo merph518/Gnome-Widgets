@@ -134,11 +134,11 @@ DEFAULT_TAB = 720
 
 # The number that starts the list made for a paragraph after a sub-list. Word
 # takes a start of 32767 at the most, so no list of the document's own starts
-# here. list-markers.lua holds the same number.
+# here. list-labels.lua holds the same number.
 UNNUMBERED_START = 32768
 
 # The number that starts the list of empty items put after a table inside a
-# list. list-markers.lua holds the same number.
+# list. list-labels.lua holds the same number.
 RESUMED_START = 65536
 
 # Where the text of a table at the page margin starts, in twentieths of a point:

@@ -10,9 +10,11 @@ gh's own stderr wording. Elsewhere gh is replaced in process. Pauses are skipped
 checks run in about a second.
 """
 import contextlib
+import errno
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -927,6 +929,15 @@ class PushEvents(unittest.TestCase):
         self.push.read()
         self.assertEqual(sorted(self.push.seen), ['1', '2', '3'])
 
+    def test_a_refused_rename_keeps_the_event(self):
+        # Windows refuses to rename a file another waiter holds open.
+        with mock.patch.object(catchup, 'EVENTS_ROTATE', 0), \
+                mock.patch.object(catchup.os, 'replace', side_effect=PermissionError(13, 'in use')):
+            self.pump({'action': 'completed', 'workflow_run': {'id': 1}},
+                      {'action': 'completed', 'workflow_run': {'id': 2}})
+        self.push.read()
+        self.assertEqual(sorted(self.push.seen), ['1', '2'])
+
 
 def open_pr(mergeable):
     return {'url': 'https://example.test/pull/5', 'headRefName': 'fix/stub', 'state': 'OPEN',
@@ -1092,6 +1103,216 @@ class WaitArguments(unittest.TestCase):
             code, out, _, _ = self.run_main(*args)
             self.assertEqual(code, 2, args)
             self.assertIn('usage:', out)
+
+
+class LockFile(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, 'ledger.lock')
+
+    def handle(self):
+        f = open(self.path, 'a')
+        self.addCleanup(f.close)
+        return f
+
+    def test_a_held_lock_refuses_a_second_holder_until_it_is_released(self):
+        first, second = self.handle(), self.handle()
+        catchup.lock_file(first)
+        with self.assertRaises(BlockingIOError):
+            catchup.lock_file(second, wait=False)
+        catchup.unlock_file(first)
+        catchup.lock_file(second, wait=False)
+        catchup.unlock_file(second)
+
+
+class FakeMsvcrt:
+    """msvcrt.locking, held by someone else for the first `held` tries."""
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, held=0, error=errno.EACCES):
+        self.held, self.error, self.calls = held, error, []
+
+    def locking(self, fd, mode, size):
+        self.calls.append((mode, size))
+        if mode == self.LK_NBLCK and self.held:
+            self.held -= 1
+            raise OSError(self.error, 'locked')
+
+
+class WindowsLock(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.lock = open(os.path.join(self.dir.name, 'x.lock'), 'a')
+        self.addCleanup(self.lock.close)
+        self.lock.write('text past the first byte')
+        self.lock.flush()
+
+    def windows(self, fake):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(catchup, 'fcntl', None))
+        stack.enter_context(mock.patch.object(catchup, 'msvcrt', fake, create=True))
+        self.sleep = stack.enter_context(mock.patch.object(catchup.time, 'sleep'))
+        self.addCleanup(stack.close)
+
+    def test_a_waiting_lock_retries_until_the_holder_lets_go(self):
+        fake = FakeMsvcrt(held=2)
+        self.windows(fake)
+        catchup.lock_file(self.lock)
+        self.assertEqual(fake.calls, [(fake.LK_NBLCK, 1)] * 3)
+        self.assertEqual(self.sleep.call_count, 2)
+        self.assertEqual(self.lock.tell(), 0)
+
+    def test_a_lock_that_does_not_wait_raises_blocking_io_error(self):
+        for error in sorted(catchup.HELD):
+            fake = FakeMsvcrt(held=1, error=error)
+            self.windows(fake)
+            with self.assertRaises(BlockingIOError):
+                catchup.lock_file(self.lock, wait=False)
+            self.sleep.assert_not_called()
+
+    def test_any_other_error_is_raised_rather_than_retried(self):
+        self.windows(FakeMsvcrt(held=1, error=errno.EBADF))
+        with self.assertRaises(OSError) as raised:
+            catchup.lock_file(self.lock)
+        self.assertEqual(raised.exception.errno, errno.EBADF)
+        self.sleep.assert_not_called()
+
+    def test_unlock_releases_the_first_byte(self):
+        fake = FakeMsvcrt()
+        self.windows(fake)
+        self.lock.seek(0, os.SEEK_END)
+        catchup.unlock_file(self.lock)
+        self.assertEqual(fake.calls, [(fake.LK_UNLCK, 1)])
+        self.assertEqual(self.lock.tell(), 0)
+
+
+class ReplaceRetry(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, 'state')
+        self.real = os.replace
+        sleep = mock.patch.object(catchup.time, 'sleep')
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def refuse(self, times):
+        left = [times]
+
+        def replace(src, dst):
+            if left[0]:
+                left[0] -= 1
+                raise PermissionError(13, 'in use')
+            self.real(src, dst)
+        return mock.patch.object(catchup.os, 'replace', side_effect=replace)
+
+    def test_a_replace_refused_for_a_moment_is_retried(self):
+        with self.refuse(2):
+            catchup.write_file(self.path, 'live')
+        self.assertEqual(catchup.read_file(self.path), 'live')
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_a_replace_refused_past_the_limit_raises_and_leaves_no_temp_file(self):
+        with self.refuse(10_000), self.assertRaises(PermissionError):
+            catchup.write_file(self.path, 'live')
+        self.assertEqual(os.listdir(self.dir.name), [])
+
+
+class Utf8Files(unittest.TestCase):
+    def test_files_are_written_and_read_as_utf8(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'ledger')
+            catchup.write_file(path, 'passed ✓ café')
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read().decode('utf-8'), 'passed ✓ café')
+            self.assertEqual(catchup.read_file(path), 'passed ✓ café')
+
+    def test_every_text_open_names_its_encoding(self):
+        with open(catchup.__file__, encoding='utf-8') as f:
+            source = f.read()
+        for line in source.splitlines():
+            opened = re.search(r"\bopen\((.*)", line)
+            if not opened or 'subprocess' in line or 'def ' in line:
+                continue
+            args = opened.group(1)
+            # Lock files are never read or written, and binary opens take no encoding.
+            if ".lock'" in args or "'rb'" in args or 'self.lock' in line:
+                continue
+            self.assertIn("encoding='utf-8'", args, line.strip())
+
+
+class StopForwarder(unittest.TestCase):
+    def push(self):
+        push = object.__new__(catchup.Push)
+        push.proc = mock.Mock(pid=4321)
+        push.threads = []
+        return push
+
+    def test_windows_stops_the_forwarder_tree_with_taskkill(self):
+        push = self.push()
+        with mock.patch.object(catchup, 'WINDOWS', True), \
+                mock.patch.object(catchup.subprocess, 'run') as run, \
+                mock.patch.object(catchup.os, 'killpg', create=True) as killpg:
+            push.halt()
+        run.assert_called_once_with(['taskkill', '/T', '/F', '/PID', '4321'],
+                                    capture_output=True)
+        killpg.assert_not_called()
+        push.proc.terminate.assert_not_called()
+        push.proc.wait.assert_called_once_with()
+
+    def test_windows_without_taskkill_terminates_the_forwarder(self):
+        push = self.push()
+        with mock.patch.object(catchup, 'WINDOWS', True), \
+                mock.patch.object(catchup.subprocess, 'run', side_effect=FileNotFoundError):
+            push.halt()
+        push.proc.terminate.assert_called_once_with()
+        push.proc.wait.assert_called_once_with()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX process groups')
+    def test_posix_signals_the_forwarder_group(self):
+        push = self.push()
+        with mock.patch.object(catchup, 'WINDOWS', False), \
+                mock.patch.object(catchup.os, 'killpg') as killpg:
+            push.halt()
+        killpg.assert_called_once_with(4321, catchup.signal.SIGTERM)
+
+    def test_the_forwarder_starts_in_a_group_of_its_own(self):
+        with mock.patch.object(catchup, 'WINDOWS', False):
+            self.assertEqual(catchup.new_group(), {'start_new_session': True})
+        with mock.patch.object(catchup, 'WINDOWS', True), \
+                mock.patch.object(catchup.subprocess, 'CREATE_NEW_PROCESS_GROUP', 512,
+                                  create=True):
+            self.assertEqual(catchup.new_group(), {'creationflags': 512})
+
+    def test_windows_skips_the_orphan_sweep(self):
+        push = object.__new__(catchup.Push)
+        push.repo = 'o/r'
+        with mock.patch.object(catchup, 'WINDOWS', True), \
+                mock.patch.object(catchup.subprocess, 'run') as run:
+            self.assertFalse(push.sweep_orphan())
+        run.assert_not_called()
+
+    def test_posix_without_pkill_skips_the_orphan_sweep(self):
+        push = object.__new__(catchup.Push)
+        push.repo = 'o/r'
+        with mock.patch.object(catchup, 'WINDOWS', False), \
+                mock.patch.object(catchup.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertFalse(push.sweep_orphan())
+
+
+class ExitSignals(unittest.TestCase):
+    def test_hangup_is_handled_only_where_it_exists(self):
+        fake = mock.Mock(spec=['signal', 'SIGTERM'])
+        with mock.patch.object(catchup, 'signal', fake):
+            catchup.exit_on_signals()
+        self.assertEqual([c.args[0] for c in fake.signal.call_args_list], [fake.SIGTERM])
+        fake = mock.Mock(spec=['signal', 'SIGTERM', 'SIGHUP'])
+        with mock.patch.object(catchup, 'signal', fake):
+            catchup.exit_on_signals()
+        self.assertEqual([c.args[0] for c in fake.signal.call_args_list],
+                         [fake.SIGTERM, fake.SIGHUP])
 
 
 if __name__ == '__main__':

@@ -11,6 +11,9 @@
 -- spanning rows or columns has no pipe equivalent, so it is expanded into the
 -- individual cells it covers, keeping the grid rectangular.
 --
+-- A numbered or lettered list in a cell keeps the label Word draws on each
+-- item, written at the front of the item's text.
+--
 -- A table nested inside a cell is flattened the same way, one line of the
 -- cell per row of the inner table. The lines are separated by a <br>, which
 -- GitHub and the common Markdown viewers draw as a line break inside a pipe
@@ -18,6 +21,10 @@
 -- order.
 
 local List = require 'pandoc.List'
+
+-- The list labels live beside this filter, in list-labels.lua.
+package.path = pandoc.path.directory(PANDOC_SCRIPT_FILE) .. '/?.lua;' .. package.path
+local labels = require 'list-labels'
 
 -- Whether the text so far already ends in punctuation that separates it from
 -- what follows, so that a lead-in like "the following columns:" does not become
@@ -130,6 +137,53 @@ local function flatten_items(items)
   return out
 end
 
+-- The number Word draws on each item of a list in a cell. The Markdown a cell
+-- is flattened to has no list to draw it, so it goes into the text. A column of
+-- item numbers is a list of empty items, one per row, each counting on from the
+-- row above; without its number such a cell comes out empty. The labels are
+-- the ones list-markers.lua writes outside tables.
+
+-- A function giving the label of each item of an ordered list by its index,
+-- or nil when Word draws none. A level Word draws without a number, numFmt
+-- none, reads with neither a style nor a delimiter. So does a level that sets
+-- no numFmt at all, which Word draws as digits; the two read the same, and
+-- leaving the label off never puts in a number Word does not draw. Any other
+-- style Pandoc does not know, such as Word's zero-padded digits, is drawn as
+-- digits, and so is a letter or numeral below 1, which has none.
+local function label_for(attributes)
+  local start = attributes.start
+  if start >= labels.UNNUMBERED_START
+    or (attributes.style == 'DefaultStyle' and attributes.delimiter == 'DefaultDelim') then
+    return nil
+  end
+  return function(index)
+    local number = start + index - 1
+    local label = labels.LETTERED[attributes.style]
+    local text = (label ~= nil and number >= 1) and label(number) or tostring(number)
+    return labels.marker(text, attributes.delimiter)
+  end
+end
+
+-- An ordered list's items, each opening with the label Word draws on it. An
+-- empty item is its label alone.
+local function flatten_ordered(list)
+  local label = label_for(list.listAttributes)
+  if label == nil then
+    return flatten_items(list.content)
+  end
+  local out = List:new{}
+  for index, item in ipairs(list.content) do
+    local text = List:new{pandoc.Str(label(index))}
+    local rest = flatten_blocks(item)
+    if #rest > 0 then
+      text:insert(pandoc.Space())
+      text:extend(rest)
+    end
+    out = join(out, text)
+  end
+  return out
+end
+
 -- Reduces a list of blocks to a single line of inlines, keeping every boundary
 -- the reader needs: the items of a list stay separated, which is what makes
 -- this worth writing rather than calling blocks_to_inlines, since that runs the
@@ -148,12 +202,10 @@ flatten_blocks = function(blocks)
       return join_line(out, flatten_blocks(rest))
     elseif t == 'Para' or t == 'Plain' or t == 'Header' then
       out = join(out, List:new(block.content))
-    elseif t == 'BulletList' or t == 'OrderedList' then
-      local items = block.content
-      if t == 'OrderedList' then
-        items = block.content
-      end
-      out = join(out, flatten_items(items))
+    elseif t == 'BulletList' then
+      out = join(out, flatten_items(block.content))
+    elseif t == 'OrderedList' then
+      out = join(out, flatten_ordered(block))
     elseif t == 'DefinitionList' then
       for _, entry in ipairs(block.content) do
         out = join(out, List:new(entry[1]))
