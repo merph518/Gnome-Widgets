@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.9](https://github.com/merph518/Overmind-Mod/compare/v0.32.8...v0.32.9) (2026-12-24)
+
+
+### Bug Fixes
+
+* tell a reused process id from the session that claimed a file ([f546df4](https://github.com/merph518/Overmind-Mod/commit/f546df444714c32e0a5adb50ebe2d15da599f6be))
+* tell a reused process id from the session that claimed a file ([#8229](https://github.com/merph518/Overmind-Mod/issues/8229)) ([b4f86df](https://github.com/merph518/Overmind-Mod/commit/b4f86df925423e8be831243b47364dc6f31f83c2))
+
 ## [0.32.8](https://github.com/merph518/Overmind-Mod/compare/v0.32.7...v0.32.8) (2026-12-18)
 
 

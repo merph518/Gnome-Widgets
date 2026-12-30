@@ -245,10 +245,11 @@ means a read failed, which is not a pass: run it again, or read the board by han
   other session or pull request in the pull request body.
 
 A claim holds while the claiming session's process runs, or for twelve hours when it
-has no process to watch, so a session that died does not block a file for long;
-`<claim-script> prune` drops the stale ones. When the pull request opens, its file
-list takes over as the claim: run `<claim-script> release`. Release the claims too
-when the work stops with no pull request.
+has no process to watch, so a session that died does not block a file for long. A
+claim also ends once its branch has no open pull request and one has closed or merged
+since the claim was made. `<claim-script> prune` drops the stale ones. When the pull
+request opens, its file list takes over as the claim: run `<claim-script> release`.
+Release the claims too when the work stops with no pull request.
 
 Keep up with other branches' merges while the work goes on, not only at the end.
 Before each commit, before each self review pass, and at each wait on checks or on a

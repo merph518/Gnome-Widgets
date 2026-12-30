@@ -521,8 +521,9 @@ claim, `release` drops it, and `sync` reports the files that both the default br
 the current branch changed, so another branch's merge is brought in before the pull
 request opens. Claims are files in the main checkout's git directory, shared by
 worktrees and held while the claiming process runs, or for twelve hours when no process
-is named. The `implement` skill's `<claim-script>` placeholder names the command; a
-repository that leaves it out skips the claim checks.
+is named. A claim also ends once its branch has no open pull request and one has closed
+or merged since the claim was made. The `implement` skill's `<claim-script>` placeholder
+names the command; a repository that leaves it out skips the claim checks.
 
 ## Extension contract
 
