@@ -85,7 +85,7 @@ export const CATALOG: Readonly<Record<string, { title: string; group: ModGroup; 
   'review-queue': {
     title: 'Review queue',
     group: 'display',
-    tip: 'Shows above the prompt how many pull requests wait for your review, with each one\'s CI state and age. Off runs no gh calls.',
+    tip: 'Shows above the prompt how many pull requests wait for your review, with each one\'s CI state and age, and which other sessions wait on your answer. Off runs no gh calls and stops listing this session in the others.',
   },
   'runner-health': {
     title: 'Runner health',

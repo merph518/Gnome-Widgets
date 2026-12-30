@@ -45,7 +45,7 @@
     {
       "name": "review-queue",
       "source": "./plugins/review-queue",
-      "description": "Shows above the prompt how many pull requests wait for your review, with each one's CI state and age, across this repository and the ones that pin it"
+      "description": "Shows above the prompt how many pull requests wait for your review, with each one's CI state and age, across this repository and the ones that pin it, and which other sessions wait on your answer"
     },
     {
       "name": "runner-health",

@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.32.10](https://github.com/merph518/Overmind-Mod/compare/v0.32.9...v0.32.10) (2026-12-30)
+
+
+### Features
+
+* list sessions waiting on an answer in the review-queue band ([4ae02f1](https://github.com/merph518/Overmind-Mod/commit/4ae02f1c547696b7cdde24259c73bd9d16df03a6))
+* list sessions waiting on an answer in the review-queue band ([#135](https://github.com/merph518/Overmind-Mod/issues/135)) ([dc69312](https://github.com/merph518/Overmind-Mod/commit/dc693127745a368f9e830b339febed1e5883a093))
+
+
+### Bug Fixes
+
+* drop a waiting session's entry when it ends right after an answer ([e22590c](https://github.com/merph518/Overmind-Mod/commit/e22590ccee0f97f94216c7e2bc4e470a6ba9e944))
+* open the waiting session itself, not the one it was started from ([6ffad60](https://github.com/merph518/Overmind-Mod/commit/6ffad607a3057e6f8aea5186f11c9748cfba239b))
+
 ## [0.32.9](https://github.com/merph518/Overmind-Mod/compare/v0.32.8...v0.32.9) (2026-12-24)
 
 
