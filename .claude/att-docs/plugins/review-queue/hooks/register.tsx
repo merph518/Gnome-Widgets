@@ -1,5 +1,11 @@
 // Shows above the prompt the open pull requests that carry the review label, across
-// this repository and the repositories that pin it, one row each.
+// this repository and the repositories that pin it, and the other sessions on this
+// computer that wait on an answer, one row each.
+//
+// A session with a question open keeps an entry in the plugin's store and renews it
+// at every switch poll; every other session lists the entries renewed lately. The
+// entry is removed when the question ends or the session does, and one left by a
+// session that crashed stops being renewed and is dropped.
 //
 // The list of watched repositories is .github/consumers.json in this repository,
 // read through gh at most once an hour and kept in the plugin's store, so a chat
@@ -24,12 +30,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { PullRequest, Queue, QueueFailure, QueueSwitches } from '../types'
+import type { OpenQuestion, PullRequest, Queue, QueueFailure, QueueSwitches, WaitingSession } from '../types'
 import {
   EVENT_FILES,
   HOUR_MS,
   LIST_LIMIT,
   MAX_ROWS,
+  MINUTE_MS,
   catchupFolder,
   ciLabel,
   classifyFailure,
@@ -53,12 +60,31 @@ import {
   sortOldestFirst,
   watched,
 } from './queue'
+import {
+  ASKING_PREFIX,
+  askingKey,
+  baseName,
+  countLine,
+  isForgotten,
+  isFresh,
+  oldestQuestion,
+  openArgv,
+  openFailure,
+  parseAsking,
+  parseRecord,
+  sortLongestFirst,
+  toWaiting,
+} from './sessions'
+import type { SessionRecord } from './sessions'
 
 const queue = atom({ plugin: 'review-queue', key: 'queue' } as const, null as Queue | null)
 const switches = atom({ plugin: 'review-queue', key: 'switches' } as const, { isOff: false, isHidden: false } as QueueSwitches)
 // The pull requests dismissed in any chat, as `repo#number`, mirrored from the store.
 const dismissed = atom({ plugin: 'review-queue', key: 'dismissed' } as const, [] as string[])
 const showDismissed = atom({ plugin: 'review-queue', key: 'showDismissed' } as const, false)
+// Kept in the session's state, so a question open across a reload is still renewed.
+const asking = atom({ plugin: 'review-queue', key: 'asking' } as const, [] as OpenQuestion[])
+const sessions = atom({ plugin: 'review-queue', key: 'sessions' } as const, [] as WaitingSession[])
 
 // The backstop refresh, for what nothing else brings: a label changed in the web UI
 // or on another machine, and CI state.
@@ -72,6 +98,8 @@ export const GH_DELAY_MS = 3000
 export const CLOSE_POLL_MS = 5000
 // How long one gh call may take before it is given up.
 const GH_TIMEOUT_MS = 20_000
+// How long the command that opens a session may take.
+const OPEN_TIMEOUT_MS = 10_000
 const GH = { timeoutMs: GH_TIMEOUT_MS, env: { GH_PROMPT_DISABLED: '1' } }
 
 type Timer = { cancel: () => void }
@@ -93,6 +121,9 @@ let seenStamp = 0
 const events = new Map<string, EventsFile>()
 let running: Promise<void> | null = null
 let isPending = false
+// The last store sync asked for. Each starts after the one before it, so an entry
+// being renewed is not written back after the question ended.
+let syncing: Promise<void> = Promise.resolve()
 // Counts the times the module registered, so a run from before a reload stops.
 let registered = 0
 
@@ -202,6 +233,83 @@ async function pollCloses($: EngineInterface) {
     const prs = dropClosed(value.prs, closes, value.at)
     return prs.length === value.prs.length ? value : { ...value, prs }
   })
+}
+
+// What this session's record file says about it, or null with no record.
+async function ownRecord($: EngineInterface, id: string): Promise<SessionRecord | null> {
+  const dir = `${await configFolder($)}/sessions`
+  const entries = await $.fs.list(dir).catch(() => [])
+  for (const { name } of entries) {
+    // The folder also holds key files, which are never read.
+    if (!name.endsWith('.json')) continue
+    const text = await $.fs.read(`${dir}/${name}`).catch(() => '')
+    const found = typeof text === 'string' ? parseRecord(text, id) : null
+    if (found !== null) return found
+  }
+  return null
+}
+
+// Writes or renews this session's entry.
+async function writeAsking($: EngineInterface, key: string, id: string, questions: readonly OpenQuestion[]) {
+  const folderName = baseName(await $.session.root())
+  const record = await ownRecord($, id)
+  await $.store.set(key, {
+    name: record?.name ?? folderName,
+    folder: folderName,
+    hostId: record?.hostId ?? null,
+    since: oldestQuestion(questions),
+    seenAt: await $.clock.now(),
+  })
+}
+
+// Drops the questions kept from calls that never reported their end: an idle session
+// has none open. Run at the poll alone, because the session can still read as idle at
+// the moment a question is asked.
+async function dropEnded($: EngineInterface) {
+  const kept = (await read($, asking)).map(one => one.id)
+  if (kept.length === 0) return
+  const info = await $.session.info().catch(() => undefined)
+  if (info?.state?.status !== 'idle') return
+  await update($, asking, list => list.filter(one => !kept.includes(one.id)))
+}
+
+// Brings this session's entry in line with its open questions, then lists the other
+// sessions' entries. While the plugin is off or hidden it does neither.
+async function syncOnce($: EngineInterface) {
+  const id = await $.session.id()
+  const own = askingKey(id)
+  const isSilent = isQuiet(await read($, switches))
+  const questions = await read($, asking)
+  const keys = (await $.store.keys()).filter(key => key.startsWith(ASKING_PREFIX))
+  if (questions.length > 0 && !isSilent) await writeAsking($, own, id, questions)
+  else if (keys.includes(own)) await $.store.delete(own)
+
+  const found: WaitingSession[] = []
+  const now = await $.clock.now()
+  for (const key of isSilent ? [] : keys) {
+    if (key === own) continue
+    const entry = parseAsking(await $.store.get(key))
+    if (entry === null || isForgotten(entry, now)) await $.store.delete(key)
+    else if (isFresh(entry, now)) found.push(toWaiting(key, entry, now))
+  }
+  const list = sortLongestFirst(found)
+  const before = await read($, sessions)
+  if (JSON.stringify(before) !== JSON.stringify(list)) await update($, sessions, () => list)
+}
+
+function syncSessions($: EngineInterface): Promise<void> {
+  // A store that cannot be read or locked is tried again at the next poll.
+  syncing = syncing.then(() => syncOnce($)).catch(() => undefined)
+  return syncing
+}
+
+async function openSession($: EngineInterface, hostId: string) {
+  try {
+    const { exitCode } = await $.process.run(openArgv(hostId), { timeoutMs: OPEN_TIMEOUT_MS })
+    if (exitCode !== 0) $.ui.toast(openFailure(exitCode))
+  } catch (error) {
+    $.ui.toast(`Could not open the session: ${String(error)}`)
+  }
 }
 
 async function storedRepos($: EngineInterface): Promise<StoredRepos | null> {
@@ -330,6 +438,12 @@ function stopTimers() {
   isStampDue = false
 }
 
+function sessionNote(one: WaitingSession): string {
+  const place = one.folder === '' || one.folder === one.name ? '' : ` · ${one.folder}`
+  const where = one.hostId === null ? ' · in a terminal' : ''
+  return `${place} · ${formatAge(one.minutes * MINUTE_MS)}${where}`
+}
+
 function row(pr: PullRequest, now: number): string {
   const draft = pr.isDraft ? ' · draft' : ''
   return ` · ${ciLabel(pr.ci)} · ${formatAge(now - pr.createdAt)}${draft}`
@@ -380,12 +494,14 @@ export const register: Register = on => {
   events.clear()
   running = null
   isPending = false
+  syncing = Promise.resolve()
   stopTimers()
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await readSwitches($)
     await mirrorDismissed($, await storedDismissed($))
+    void syncSessions($)
     // The refresh at the start covers every stamp written before it.
     seenStamp = Math.max(seenStamp, await newStamp($))
     stopTimers()
@@ -396,6 +512,8 @@ export const register: Register = on => {
       try {
         const wasQuiet = isQuiet(await read($, switches))
         const isQuietNow = isQuiet(await readSwitches($))
+        await dropEnded($)
+        void syncSessions($)
         await mirrorDismissed($, await storedDismissed($))
         if (isQuietNow) {
           await update($, queue, value => (value === null ? value : null))
@@ -421,6 +539,37 @@ export const register: Register = on => {
     return result
   })
 
+  // The other sessions list this one from just before the question shows until it is
+  // answered, refused or stopped. Neither the question nor the answer waits for the
+  // store.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const id = e.tool_use_id
+    const since = await $.clock.now()
+    await update($, asking, list => [...list, { id, since }])
+    void syncSessions($)
+    try {
+      return await next(e)
+    } finally {
+      await update($, asking, list => list.filter(one => one.id !== id)).catch(() => undefined)
+      void syncSessions($)
+    }
+  })
+
+  // Runs on /clear too, after which the session goes on under another id, so the entry
+  // is deleted by the id that ends. A sync already asked for finishes first: it would
+  // otherwise write or leave the entry after this.
+  on('session.end', async ($, e, next) => {
+    try {
+      await update($, asking, () => [])
+      await syncing
+      const own = askingKey(e.sessionId)
+      if ((await $.store.keys()).includes(own)) await $.store.delete(own)
+    } catch {
+      // Left behind, the entry is no longer renewed and drops out.
+    }
+    return next(e)
+  })
+
   // A `gh pr` command may have added or removed the label, and a `gh api` labels
   // command on a watched repository did. The turn does not wait for the refresh.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -438,32 +587,35 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const state = await read($, queue)
     const flags = await read($, switches)
-    if (e.props.hasSurvey || state === null || flags.isOff || flags.isHidden) return next(e)
+    if (e.props.hasSurvey || flags.isOff || flags.isHidden) return next(e)
+    const asked = await read($, sessions)
+    if (state === null && asked.length === 0) return next(e)
     const { Box, Button, Link, Text } = $.ui.resolve(e)
-    if (state.failure !== null) {
-      return (
-        <Box>
-          <Text dimColor>{failureLine(state.failure)}</Text>
-        </Box>
-      )
-    }
+    const failure = state?.failure ?? null
+    const failed = failure !== null && (
+      <Box>
+        <Text dimColor>{failureLine(failure)}</Text>
+      </Box>
+    )
+    if (failed && asked.length === 0) return failed
     const dismissedKeys = new Set(await read($, dismissed))
     const waiting: PullRequest[] = []
     const gone: PullRequest[] = []
-    for (const pr of state.prs) {
+    for (const pr of state?.prs ?? []) {
       const isDismissed = dismissedKeys.has(prKey(pr.repo, pr.number))
       ;(isDismissed ? gone : waiting).push(pr)
     }
-    if (waiting.length === 0 && gone.length === 0) return next(e)
+    if (waiting.length === 0 && gone.length === 0 && asked.length === 0) return next(e)
     const isShowingGone = gone.length > 0 && (await read($, showDismissed))
-    const unread = state.unread.length
+    const unread = state?.unread.length ?? 0
     const note = unread === 0 ? '' : ` · ${unread} ${unread === 1 ? 'repository' : 'repositories'} could not be read`
     const goneNote = gone.length === 0 ? '' : ` · ${gone.length} dismissed`
+    const counts = countLine(waiting.length, asked.length)
     const header = (
       <Box>
-        {waiting.length > 0 ? (
+        {counts !== '' ? (
           <Text>
-            {waiting.length} waiting for review{note}{goneNote}{' '}
+            {counts}{note}{goneNote}{' '}
           </Text>
         ) : (
           <Text dimColor>
@@ -480,6 +632,8 @@ export const register: Register = on => {
       </Box>
     )
     const now = await $.clock.now()
+    const shownAsked = asked.slice(0, MAX_ROWS)
+    const moreAsked = asked.length - shownAsked.length
     const shown = waiting.slice(0, MAX_ROWS)
     const more = waiting.length - shown.length
     const shownGone = isShowingGone ? gone.slice(0, MAX_ROWS) : []
@@ -487,6 +641,22 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {header}
+        {shownAsked.map(one => {
+          const { hostId } = one
+          return (
+            <Box>
+              <Text>
+                {one.name}
+                <Text dimColor>{sessionNote(one)} </Text>
+              </Text>
+              {hostId !== null && (
+                <Button key={`open:${one.key}`} label="Open" onPress={() => openSession($, hostId)} />
+              )}
+            </Box>
+          )
+        })}
+        {moreAsked > 0 && <Text dimColor>and {moreAsked} more {moreAsked === 1 ? 'session' : 'sessions'}</Text>}
+        {failed}
         {shown.map(pr => {
           const key = prKey(pr.repo, pr.number)
           return (

@@ -1,7 +1,8 @@
 # review-queue
 
-Shows above the prompt the pull requests that wait for your review. The plugin has no
-skills, only a hooks module, `hooks/register.tsx`.
+Shows above the prompt the pull requests that wait for your review, and the other sessions
+on the computer that wait on your answer. The plugin has no skills, only a hooks module,
+`hooks/register.tsx`.
 
 ## What it does
 
@@ -9,7 +10,20 @@ A pull request waits for review when it is open and carries the `Manual Review N
 label.
 
 - **Count.** A line above the prompt reads `N waiting for review`. With no pull request
-  waiting, there is no band.
+  or session waiting, there is no band.
+- **Waiting sessions.** A session waits on you while it has a question open, asked with
+  the `AskUserQuestion` tool. The count line adds `N sessions waiting on you`, and each
+  one gets a line above the pull requests, longest wait first: its name, its folder and
+  how long it has waited. **Open** brings the session up in the desktop app. A session in
+  a terminal has no **Open** button, and its line says so. The list shows 8 sessions and
+  counts the rest. A session never lists itself, and a permission prompt does not count
+  as a question.
+- **How sessions find each other.** While a question is open, its session keeps an entry
+  in the plugin's store and renews it every 15 seconds. The other sessions read the
+  entries every 15 seconds, so a session is listed, and leaves the list once answered,
+  within about 15 seconds. An entry not renewed for 45 seconds, such as one left by a
+  session that crashed, is not shown. The sessions are listed even when `gh` fails. Only
+  sessions that run this plugin, with the band not hidden, are listed.
 - **List.** Under the count, always shown, one line per pull request, oldest first: the
   repository, the number and the title as a link, then the CI state and how long ago it
   was opened. A draft says so. The CI state is `failing` when any check failed,
@@ -57,7 +71,8 @@ label.
   the row adds how many could not be read.
 
 The plugin needs the GitHub CLI, `gh`, signed in to an account that can read the
-watched repositories. It only reads: it never reviews, labels or merges.
+watched repositories. It only reads: it never reviews, labels or merges. **Open** needs
+`xdg-open`, from the `xdg-utils` package.
 
 ## Turning it off
 
@@ -72,9 +87,10 @@ refresh, and every 15 seconds:
 }
 ```
 
-- `"review-queue": false` turns the plugin off: no row and no `gh` calls.
-- `"review-queue:hidden": true` hides the row, and `gh` is not called while it is
-  hidden.
+- `"review-queue": false` turns the plugin off: no row, no `gh` calls, and the
+  session is not listed in the others.
+- `"review-queue:hidden": true` hides the row. While it is hidden, `gh` is not called
+  and the session is not listed in the others.
 
 With no `switches.json`, or a file that is not a JSON object, the plugin stays on. The
 `/mods` pane lists it under Display, with **Turn off** and **Hide**.

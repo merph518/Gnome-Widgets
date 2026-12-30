@@ -171,7 +171,9 @@ to the pull request. It refreshes every 15 minutes as a backstop, and about 3 se
 after a shell command runs `gh pr` or adds or removes the label through `gh api`. A
 **Dismiss** button hides a pull request in every open chat until it is no longer listed.
 A pull request that closes while `scripts/catchup.py wait` runs leaves the band within
-about 10 seconds. See its [README](plugins/review-queue/README.md).
+about 10 seconds. The band also lists the other sessions that wait on an answer to a
+question, with a button that opens each one in the desktop app. See its
+[README](plugins/review-queue/README.md).
 
 `runner-health` holds no skills, only a hooks module: a row above the prompt shows when a
 self-hosted CI runner is stopped or offline, a job has waited too long for a runner, or a

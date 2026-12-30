@@ -17,6 +17,9 @@ type Setup = {
   consumers?: Answer
   files?: Record<string, string>
   store?: Record<string, unknown>
+  env?: Record<string, string>
+  // What xdg-open exits with.
+  openExit?: number
 }
 
 function pr(number: number, title: string, opened: number, checks: unknown[] = [], isDraft = false) {
@@ -47,13 +50,28 @@ function engine(on: On, setup: Setup = {}) {
   const tool = { stdout: 'ran' }
   const repos: Record<string, Answer> = { 'Overmind-Mod': ok([]), ...setup.repos }
   let gate: Promise<void> | null = null
-  mock.env(on, { HOME: '/home/me' })
+  mock.env(on, { HOME: '/home/me', ...setup.env })
   const clock = mock.clock(on, { now: START })
   on('store.get', (_, e) => ({ value: seen.store[e.key] }))
   on('store.set', (_, e) => {
     seen.store[e.key] = e.value
     return { value: undefined }
   })
+  on('store.keys', () => ({ value: Object.keys(seen.store) }))
+  on('store.delete', (_, e) => {
+    delete seen.store[e.key]
+    return { value: undefined }
+  })
+  // `root` holds a write of this session's entry until it settles.
+  const session = { id: 'me', status: 'busy', root: Promise.resolve(), reads: 0 }
+  on('session.id', () => ({ value: session.id }))
+  on('session.root', async () => {
+    session.reads += 1
+    await session.root
+    return { value: '/code/Overmind-Mod' }
+  })
+  on('session.info', () => ({ value: { transcriptPath: '', state: { status: session.status } } }) as never)
+  on('session.end', () => ({ sessionId: 'me' }) as never)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('fs.read', (_, e) => {
     const text = files[e.path]
@@ -82,6 +100,9 @@ function engine(on: On, setup: Setup = {}) {
   })
   on('process.run', async (_, e) => {
     seen.runs.push([...e.argv])
+    if (e.argv.includes('xdg-open')) {
+      return { value: { exitCode: setup.openExit ?? 0, stdout: '', stderr: '' } as never }
+    }
     if (gate !== null) await gate
     const answer = e.argv[1] === 'api' ? (setup.consumers ?? CONSUMERS) : repos[e.argv[4]?.split('/')[1] ?? '']
     if (answer === undefined) return { value: { exitCode: 0, stdout: '[]', stderr: '' } as never }
@@ -89,6 +110,15 @@ function engine(on: On, setup: Setup = {}) {
     if (answer === 'timeout') return { deny: 'gh is still running after 20000 ms' }
     return { value: { exitCode: answer.exitCode, stdout: answer.stdout ?? '', stderr: answer.stderr ?? '' } as never }
   })
+  // Each open question, by tool call id, waiting for the test to answer it.
+  const questions: Record<string, { answer: () => void; fail: () => void }> = {}
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) =>
+    new Promise((resolve, reject) => {
+      questions[e.tool_use_id] = {
+        answer: () => resolve({ result: { answers: {} } } as never),
+        fail: () => reject(new Error('stopped')),
+      }
+    }) as never)
   on('tool.call', () => ({ result: { stdout: tool.stdout } }) as never)
   // What the engine draws when the plugin draws nothing of its own.
   on('ui.render', ($, e) => {
@@ -98,6 +128,8 @@ function engine(on: On, setup: Setup = {}) {
   return {
     seen,
     clock,
+    session,
+    questions,
     files,
     repos,
     tool,
@@ -688,4 +720,292 @@ test('a stamp that arrives while the list is not read yet still refreshes', asyn
   await made.clock.advance(SWITCH_MS)
   await made.clock.settle()
   expect(await band($)).toMatch(/^1 waiting for review/)
+})
+
+// Another session's entry in the shared store.
+const waitingEntry = (change: Record<string, unknown> = {}) => ({
+  name: 'Fix the dryer',
+  folder: 'Laundry-Bot',
+  hostId: 'local_abc-1',
+  since: START - 5 * MINUTE,
+  seenAt: START,
+  ...change,
+})
+
+const NO_REPOS = { list: [], at: START }
+
+async function texts($: Engine) {
+  const ui = await $.ui.mount(BAND('desktop'))
+  const found = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  const buttons = (await ui.findAll({ type: 'Button' })).map(one => (one.props as { label?: string }).label)
+  await ui.unmount()
+  return { all: found.join('\n'), first: found[0] ?? '', buttons }
+}
+
+type Clock = { settle: () => Promise<void> }
+
+async function ask($: Engine, clock: Clock, id = 'q1') {
+  const call = $.tool.call({ tool: 'AskUserQuestion', tool_use_id: id, questions: [] } as never).catch(() => undefined)
+  await clock.settle()
+  return call
+}
+
+// Asks without waiting for the answer.
+async function asked($: Engine, clock: Clock, id = 'q1') {
+  const call = ask($, clock, id)
+  await clock.settle()
+  await clock.settle()
+  return { call }
+}
+
+test('a session waiting on an answer is listed with its name, folder and wait, and Open', async ($, on) => {
+  const { clock } = engine(on, { store: { repos: NO_REPOS, 'asking:other': waitingEntry() } })
+  await start($, clock)
+  const band = await texts($)
+  expect(band.first).toMatch(/^1 session waiting on you/)
+  expect(band.all).toMatch(/Fix the dryer · Laundry-Bot · 5m/)
+  expect(band.buttons).toEqual(['Open'])
+})
+
+test('pull requests and sessions share one count line', async ($, on) => {
+  const { clock } = engine(on, {
+    repos: { 'Overmind-Mod': ok([pr(1, 'a', START), pr(2, 'b', START)]) },
+    store: { repos: NO_REPOS, 'asking:a': waitingEntry(), 'asking:b': waitingEntry({ since: START - HOUR }) },
+  })
+  await start($, clock)
+  const band = await texts($)
+  expect(band.first.trim()).toBe('2 waiting for review · 2 sessions waiting on you')
+  expect(band.buttons).toEqual(['Open', 'Open', 'Dismiss', 'Dismiss'])
+  // Longest wait first.
+  expect(band.all.indexOf('· 1h')).toBeLessThan(band.all.indexOf('· 5m'))
+})
+
+test('sessions are listed before the first refresh ends and while gh fails', async ($, on) => {
+  const made = engine(on, {
+    repos: { 'Overmind-Mod': { exitCode: 4, stderr: 'gh auth login' } },
+    store: { repos: NO_REPOS, 'asking:other': waitingEntry() },
+  })
+  const release = made.hold()
+  await start($, made.clock)
+  expect((await texts($)).first).toMatch(/^1 session waiting on you/)
+  release()
+  await made.clock.settle()
+  const band = await texts($)
+  expect(band.all).toMatch(/Fix the dryer/)
+  expect(band.all).toMatch(/signed out|gh auth login/)
+})
+
+test('an entry removed by its session leaves the band at the next poll', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS, 'asking:other': waitingEntry() } })
+  await start($, clock)
+  delete seen.store['asking:other']
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(await band($)).toBe('engine')
+})
+
+test('an entry no longer renewed is hidden, then deleted', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS, 'asking:other': waitingEntry() } })
+  await start($, clock)
+  await clock.advance(4 * SWITCH_MS)
+  await clock.settle()
+  expect(await band($)).toBe('engine')
+  expect(seen.store['asking:other']).toBeDefined()
+  await clock.advance(10 * MINUTE)
+  await clock.settle()
+  expect(seen.store['asking:other']).toBeUndefined()
+})
+
+test('the wait shown goes up as minutes pass', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS, 'asking:other': waitingEntry() } })
+  await start($, clock)
+  for (let i = 1; i <= 4; i += 1) {
+    seen.store['asking:other'] = waitingEntry({ seenAt: START + i * SWITCH_MS })
+    await clock.advance(SWITCH_MS)
+  }
+  await clock.settle()
+  expect((await texts($)).all).toMatch(/· 6m/)
+})
+
+test('asking writes an entry with the session name, answering removes it, and it is not listed here', async ($, on) => {
+  const { seen, clock, questions } = engine(on, {
+    store: { repos: NO_REPOS },
+    files: {
+      '/home/me/.claude/sessions/1.json': JSON.stringify({ sessionId: 'other', name: 'Not this' }),
+      '/home/me/.claude/sessions/2.json': JSON.stringify({ sessionId: 'me', name: 'Review panel', hostSessionId: 'local_me-1' }),
+      '/home/me/.claude/sessions/2.abc.key': 'secret',
+    },
+  })
+  await start($, clock)
+  const { call } = await asked($, clock)
+  expect(seen.store['asking:me']).toEqual({
+    name: 'Review panel',
+    folder: 'Overmind-Mod',
+    hostId: 'local_me-1',
+    since: START,
+    seenAt: START,
+  })
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect((seen.store['asking:me'] as { seenAt: number }).seenAt).toBe(START + SWITCH_MS)
+  expect(await band($)).toBe('engine')
+  questions['q1']?.answer()
+  await call
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('a question that fails removes the entry; an app id only in the environment is not used', async ($, on) => {
+  const { seen, clock, questions } = engine(on, {
+    store: { repos: NO_REPOS },
+    env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_parent' },
+    files: { '/home/me/.claude/sessions/1.json': JSON.stringify({ sessionId: 'me' }) },
+  })
+  await start($, clock)
+  const { call } = await asked($, clock)
+  expect(seen.store['asking:me']).toMatchObject({ name: 'Overmind-Mod', hostId: null })
+  questions['q1']?.fail()
+  await call
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('with two questions open, answering one keeps the entry', async ($, on) => {
+  const { seen, clock, questions } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  const one = await asked($, clock, 'q1')
+  const two = await asked($, clock, 'q2')
+  questions['q1']?.answer()
+  await one.call
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeDefined()
+  questions['q2']?.answer()
+  await two.call
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('the end of the session removes the entry', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  await asked($, clock)
+  expect(seen.store['asking:me']).toBeDefined()
+  await $.session.end({ reason: 'clear', sessionId: 'me' } as never)
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('a session that ends while its answered entry is still being written leaves none', async ($, on) => {
+  const { seen, clock, questions, session } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  let release = () => {}
+  session.root = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { call } = await asked($, clock)
+  questions['q1']?.answer()
+  await call
+  const end = $.session.end({ reason: 'clear', sessionId: 'me' } as never)
+  await clock.settle()
+  release()
+  await end
+  session.id = 'next'
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+  expect(await band($)).toBe('engine')
+})
+
+test('a question asked while the session still reads as idle is listed', async ($, on) => {
+  const { seen, clock, session } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  session.status = 'idle'
+  await asked($, clock)
+  expect(seen.store['asking:me']).toBeDefined()
+  session.status = 'waiting'
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toMatchObject({ seenAt: START + SWITCH_MS })
+})
+
+test('an idle session drops a question whose end was never seen', async ($, on) => {
+  const { seen, clock, session } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  await asked($, clock)
+  session.status = 'idle'
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('hidden, a waiting session is not listed; shown again, it is, with its first time', async ($, on) => {
+  const { seen, clock, files } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  await asked($, clock)
+  files['/home/me/.claude/mods/switches.json'] = '{"review-queue:hidden": true}'
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+  files['/home/me/.claude/mods/switches.json'] = '{}'
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toMatchObject({ since: START, seenAt: START + 2 * SWITCH_MS })
+})
+
+test('a second session.start while a question is open keeps renewing the entry', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  await asked($, clock)
+  await start($, clock)
+  await clock.advance(SWITCH_MS)
+  await clock.settle()
+  expect(seen.store['asking:me']).toMatchObject({ since: START, seenAt: START + SWITCH_MS })
+})
+
+test('an answer while the entry is being renewed leaves no entry', async ($, on) => {
+  const { seen, clock, questions, session } = engine(on, { store: { repos: NO_REPOS } })
+  await start($, clock)
+  const { call } = await asked($, clock)
+  let release = () => {}
+  session.root = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const before = session.reads
+  await clock.advance(SWITCH_MS)
+  expect(session.reads).toBe(before + 1)
+  questions['q1']?.answer()
+  await call
+  release()
+  await clock.settle()
+  await clock.settle()
+  expect(seen.store['asking:me']).toBeUndefined()
+})
+
+test('Open runs the link for that session, and says when it cannot', async ($, on) => {
+  const { seen, clock } = engine(on, { store: { repos: NO_REPOS, 'asking:other': waitingEntry() }, openExit: 127 })
+  await start($, clock)
+  const ui = await $.ui.mount(BAND('desktop'))
+  await ui.press({ key: 'open:asking:other' })
+  await clock.settle()
+  expect(seen.runs.at(-1)).toEqual([
+    'sh',
+    '-c',
+    'exec "$@" >/dev/null 2>&1',
+    'sh',
+    'xdg-open',
+    'claude://code/continue?session=local_abc-1',
+  ])
+  expect(seen.toasts.at(-1)).toMatch(/install xdg-utils/)
+  await ui.unmount()
+})
+
+test('a session in a terminal has no Open, and more than the list holds are counted', async ($, on) => {
+  const store: Record<string, unknown> = { repos: NO_REPOS }
+  for (let i = 0; i < 9; i += 1) store[`asking:s${i}`] = waitingEntry({ hostId: null })
+  const { clock } = engine(on, { store })
+  await start($, clock)
+  const band = await texts($)
+  expect(band.first).toMatch(/^9 sessions waiting on you/)
+  expect(band.all).toMatch(/in a terminal/)
+  expect(band.all).toMatch(/and 1 more session$/m)
+  expect(band.buttons).toEqual([])
 })

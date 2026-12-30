@@ -33,6 +33,23 @@ export type Queue = {
   at: number
 }
 
+// A question this session has open: the tool call that asked it, and when.
+export type OpenQuestion = { id: string; since: number }
+
+// Another session that waits on an answer.
+export type WaitingSession = {
+  // Its key in the store.
+  key: string
+  name: string
+  folder: string
+  // The desktop app's id for the session, or null for a session in a terminal.
+  hostId: string | null
+  // When it began to wait, in milliseconds since the epoch.
+  since: number
+  // How long it has waited, in whole minutes.
+  minutes: number
+}
+
 // What switches.json says about this plugin.
 export type QueueSwitches = { isOff: boolean; isHidden: boolean }
 
@@ -44,6 +61,10 @@ declare module 'claude-code' {
       // The dismissed pull requests, `repo#number`, as the store holds them.
       dismissed: string[]
       showDismissed: boolean
+      // The questions open in this session.
+      asking: OpenQuestion[]
+      // The other sessions waiting on an answer, longest wait first.
+      sessions: WaitingSession[]
     }
   }
 }
