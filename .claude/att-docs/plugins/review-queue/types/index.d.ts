@@ -4,6 +4,10 @@
 // else any check still going is running, else passing; `none` when it has no checks.
 export type CiState = 'passing' | 'failing' | 'running' | 'none'
 
+// Whether a pull request merges into its base without conflicts; `unknown` while
+// GitHub has not worked it out.
+export type MergeState = 'mergeable' | 'conflicts' | 'unknown'
+
 // One open pull request carrying the review label.
 export type PullRequest = {
   // The repository's name, without the owner.
@@ -15,6 +19,8 @@ export type PullRequest = {
   createdAt: number
   isDraft: boolean
   ci: CiState
+  // Absent from a list kept by a version that did not read it.
+  merge?: MergeState
 }
 
 // Why gh could not read a repository: not installed, signed out, no network, or

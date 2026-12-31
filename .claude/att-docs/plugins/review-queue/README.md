@@ -25,11 +25,17 @@ label.
   session that crashed, is not shown. The sessions are listed even when `gh` fails. Only
   sessions that run this plugin, with the band not hidden, are listed.
 - **List.** Under the count, always shown, one line per pull request, oldest first: the
-  repository, the number and the title as a link, then the CI state and how long ago it
-  was opened. A draft says so. The CI state is `failing` when any check failed,
+  repository, the number and the title as a link, then the CI state, the merge state and
+  how long ago it was opened. A draft says so. The CI state is `failing` when any check failed,
   `running` while a check is still going, `passing` once every check passed, skipped or
   came back neutral, and `no checks` when there are none. The list shows 8 pull requests
   and counts the rest.
+- **Merge state.** `mergeable` when the pull request merges into its base without
+  conflicts, and `conflicts` when it does not, with the text of the whole line in red.
+  `mergeable` speaks of conflicts alone: a failing check or a missing approval can still
+  block the merge. GitHub works the state out in the background, and the line says
+  `merge unknown` until it has. A refresh that finds an unknown state reads the list once
+  more 10 seconds later, and after that the next refresh does.
 - **Dismiss.** Each line has a **Dismiss** button. A dismissed pull request leaves the
   count and the list in every open chat: the plugin keeps the dismissals in its store,
   and each chat reads them every 15 seconds. The count line then adds `N dismissed`, and
@@ -56,7 +62,8 @@ label.
   while another runs waits for it.
 - **Backstop.** Every 15 minutes the band refreshes on its own. A label added or removed
   in the GitHub web UI, on another machine, or by a script that calls GitHub itself
-  rather than through a chat's shell command, and a change of CI state, show only then.
+  rather than through a chat's shell command, a change of CI state, and a conflict made
+  by a merge elsewhere, show only then.
 - **Merged elsewhere.** While `scripts/catchup.py wait` runs for a watched repository, it
   writes each pull request close to `~/.cache/catchup/<owner>__<repo>/events.jsonl`
   (renamed to `events.jsonl.old` past a megabyte). While pull requests wait, the plugin

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { CLOSE_POLL_MS, GH_DELAY_MS, REFRESH_MS, SWITCH_MS } from './register'
+import { CLOSE_POLL_MS, GH_DELAY_MS, MERGE_DELAY_MS, REFRESH_MS, SWITCH_MS } from './register'
 
 const START = Date.parse('2026-11-18T12:00:00.000Z')
 const MINUTE = 60_000
@@ -29,6 +29,7 @@ function pr(number: number, title: string, opened: number, checks: unknown[] = [
     url: `https://github.com/merph518/x/pull/${number}`,
     createdAt: new Date(opened).toISOString(),
     isDraft,
+    mergeable: 'MERGEABLE',
     statusCheckRollup: checks,
   }
 }
@@ -193,14 +194,90 @@ test('a labeled pull request shows in the band, and the list shows its link, CI 
       'https://github.com/merph518/x/pull/5',
       'https://github.com/merph518/x/pull/12',
     ])
-    expect((await ui.find({ type: 'Text', text: /running · 2d · draft/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /failing · 3h/ }))).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /running · mergeable · 2d · draft/ }))).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /failing · mergeable · 3h/ }))).toBeDefined()
     // Shown with no button pressed: every button is a row's Dismiss.
     const buttons = await ui.findAll({ type: 'Button' })
     const labels = buttons.map(button => (button.props as { label?: string }).label)
     expect(labels).toEqual(['Dismiss', 'Dismiss'])
     await ui.unmount()
   }
+})
+
+const merging = (number: number, mergeable: string, isDraft = false) =>
+  ({ ...pr(number, `pr ${number}`, START - HOUR, [], isDraft), mergeable })
+
+test('a row with conflicts says so and is red, link included; the other rows are not', async ($, on) => {
+  const { clock } = engine(on, {
+    repos: {
+      'Overmind-Mod': ok([merging(1, 'MERGEABLE'), merging(2, 'CONFLICTING', true), merging(3, 'UNKNOWN')]),
+    },
+  })
+  await start($, clock)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount(BAND(surface))
+    const texts = await ui.findAll({ type: 'Text' })
+    const red = texts.filter(text => (text.props as { color?: string }).color === 'red').map(text => text.text)
+    // The row, then the link's own text inside it.
+    expect(red).toHaveLength(2)
+    expect(red[0]).toMatch(/Overmind-Mod#2 pr 2 · no checks · conflicts · 1h · draft $/)
+    expect(red[1]).toBe('Overmind-Mod#2 pr 2')
+    expect(await ui.find({ type: 'Text', text: /pr 1 · no checks · mergeable · 1h/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /pr 3 · no checks · merge unknown · 1h/ })).toBeDefined()
+    const links = await ui.findAll({ type: 'Link' })
+    expect(links.map(link => (link.props as { href?: string }).href)[1]).toBe('https://github.com/merph518/x/pull/2')
+    await ui.unmount()
+  }
+})
+
+test('an unknown merge state is read once more soon after, and not again until a refresh', async ($, on) => {
+  const { seen, clock, repos } = engine(on, {
+    store: { repos: { list: [], at: START } },
+    repos: { 'Overmind-Mod': ok([merging(1, 'UNKNOWN')]) },
+  })
+  await start($, clock)
+  expect(lists(seen.runs)).toHaveLength(1)
+  await clock.advance(MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(2)
+  await clock.advance(10 * MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(2)
+  // The backstop refresh asks for its own second read.
+  await clock.advance(REFRESH_MS - 11 * MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(3)
+  repos['Overmind-Mod'] = ok([merging(1, 'CONFLICTING')])
+  await clock.advance(MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(4)
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await ui.find({ type: 'Text', text: /conflicts/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a known merge state, or a dismissed row with an unknown one, asks for no second read', async ($, on) => {
+  const { seen, clock } = engine(on, {
+    store: { repos: { list: [], at: START }, dismissed: ['Overmind-Mod#2'] },
+    repos: { 'Overmind-Mod': ok([merging(1, 'MERGEABLE'), merging(2, 'UNKNOWN')]) },
+  })
+  await start($, clock)
+  await clock.advance(MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(1)
+})
+
+test('hidden before the second read is due, gh is not run', async ($, on) => {
+  const { seen, clock, write } = engine(on, {
+    store: { repos: { list: [], at: START } },
+    repos: { 'Overmind-Mod': ok([merging(1, 'UNKNOWN')]) },
+  })
+  await start($, clock)
+  write('/home/me/.claude/mods/switches.json', '{"review-queue:hidden": true}')
+  await clock.advance(MERGE_DELAY_MS)
+  await clock.settle()
+  expect(lists(seen.runs)).toHaveLength(1)
+  expect(await band($)).toBe('engine')
 })
 
 test('with no labeled pull request there is no band', async ($, on) => {

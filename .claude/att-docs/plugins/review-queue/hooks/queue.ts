@@ -1,8 +1,8 @@
 // The parts of the review queue that need no engine: the gh commands, reading
-// their output, the CI state, the failure line, ages, switches.json, the catchup
+// their output, the CI and merge states, the failure line, ages, switches.json, the catchup
 // events files, the shared dismissals and the label commands that call a refresh.
 
-import type { CiState, PullRequest, QueueFailure, QueueSwitches } from '../types'
+import type { CiState, MergeState, PullRequest, QueueFailure, QueueSwitches } from '../types'
 
 export const OWNER = 'merph518'
 // This repository: always watched, and where the list of the others lives.
@@ -43,6 +43,19 @@ export function ciState(rollup: unknown): CiState {
   return isRunning ? 'running' : 'passing'
 }
 
+// The merge state of gh's `mergeable` value. GitHub works it out in the background
+// and answers UNKNOWN until it has.
+export function mergeState(value: unknown): MergeState {
+  switch (upper(value)) {
+    case 'MERGEABLE':
+      return 'mergeable'
+    case 'CONFLICTING':
+      return 'conflicts'
+    default:
+      return 'unknown'
+  }
+}
+
 // The gh command that lists one repository's open pull requests carrying the label.
 export function listArgv(repo: string): string[] {
   return [
@@ -51,7 +64,7 @@ export function listArgv(repo: string): string[] {
     '--label', LABEL,
     '--state', 'open',
     '--limit', String(LIST_LIMIT),
-    '--json', 'number,title,url,createdAt,isDraft,statusCheckRollup',
+    '--json', 'number,title,url,createdAt,isDraft,mergeable,statusCheckRollup',
   ]
 }
 
@@ -87,6 +100,7 @@ export function parsePrList(stdout: string, repo: string): PullRequest[] | null 
       createdAt: Number.isNaN(createdAt) ? 0 : createdAt,
       isDraft: record['isDraft'] === true,
       ci: ciState(record['statusCheckRollup']),
+      merge: mergeState(record['mergeable']),
     })
   }
   return prs
@@ -148,6 +162,10 @@ export function formatAge(ms: number): string {
 
 export function ciLabel(ci: CiState): string {
   return ci === 'none' ? 'no checks' : ci
+}
+
+export function mergeLabel(merge: MergeState | undefined): string {
+  return merge === undefined || merge === 'unknown' ? 'merge unknown' : merge
 }
 
 export function sortOldestFirst(prs: readonly PullRequest[]): PullRequest[] {
