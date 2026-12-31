@@ -50,6 +50,7 @@ import {
   isGhPrChange,
   labelTrigger,
   listArgv,
+  mergeLabel,
   parseCloses,
   parseDismissed,
   parsePrList,
@@ -87,13 +88,16 @@ const asking = atom({ plugin: 'review-queue', key: 'asking' } as const, [] as Op
 const sessions = atom({ plugin: 'review-queue', key: 'sessions' } as const, [] as WaitingSession[])
 
 // The backstop refresh, for what nothing else brings: a label changed in the web UI
-// or on another machine, and CI state.
+// or on another machine, CI state, and a conflict a merge elsewhere made.
 export const REFRESH_MS = 15 * 60_000
 // switches.json and the shared dismissals are read this often, so a change made in
 // another chat shows soon.
 export const SWITCH_MS = 15_000
 // How long after a `gh pr` or label command the refresh runs, so GitHub has the change.
 export const GH_DELAY_MS = 3000
+// How long after a refresh that found a merge state unknown the list is read once
+// more: GitHub starts working the state out when it is asked for.
+export const MERGE_DELAY_MS = 10_000
 // How often the catchup events files are checked while rows wait.
 export const CLOSE_POLL_MS = 5000
 // How long one gh call may take before it is given up.
@@ -113,6 +117,9 @@ let refresher: Timer | null = null
 let switchPoll: Timer | null = null
 let closePoll: Timer | null = null
 let afterGh: Timer | null = null
+let mergeRead: Timer | null = null
+// Set while the next refresh is that second read, which asks for no other.
+let isMergeRead = false
 // Set while the pending delayed refresh is to stamp the store for the other chats.
 let isStampDue = false
 // The newest label stamp this chat has refreshed for, so one stamp calls one refresh.
@@ -345,7 +352,24 @@ function isQuiet(flags: QueueSwitches): boolean {
   return flags.isOff || flags.isHidden
 }
 
+// Reads the list once more when a waiting pull request's merge state is unknown.
+async function readMergeSoon($: EngineInterface, prs: readonly PullRequest[]) {
+  const gone = await read($, dismissed)
+  if (!prs.some(pr => pr.merge === 'unknown' && !gone.includes(prKey(pr.repo, pr.number)))) return
+  mergeRead?.cancel()
+  mergeRead = $.clock.after(MERGE_DELAY_MS, () => {
+    mergeRead = null
+    isMergeRead = true
+    void refresh($)
+  })
+}
+
 async function refreshOnce($: EngineInterface) {
+  const isSecondRead = isMergeRead
+  isMergeRead = false
+  // This read stands in for a second read still waiting.
+  mergeRead?.cancel()
+  mergeRead = null
   // While quiet, the list is dropped, so showing the band again waits for a fresh one.
   if (isQuiet(await readSwitches($))) {
     await update($, queue, value => (value === null ? value : null))
@@ -400,6 +424,7 @@ async function refreshOnce($: EngineInterface) {
       ? { prs: [], unread: [], failure: failure ?? 'failed', at }
       : { prs: dropClosed(sortOldestFirst(prs), knownCloses(), at), unread, failure: null, at }
   await update($, queue, () => value)
+  if (!isSecondRead) await readMergeSoon($, value.prs)
 }
 
 function refresh($: EngineInterface): Promise<void> {
@@ -436,6 +461,9 @@ function stopTimers() {
   afterGh?.cancel()
   afterGh = null
   isStampDue = false
+  mergeRead?.cancel()
+  mergeRead = null
+  isMergeRead = false
 }
 
 function sessionNote(one: WaitingSession): string {
@@ -446,7 +474,7 @@ function sessionNote(one: WaitingSession): string {
 
 function row(pr: PullRequest, now: number): string {
   const draft = pr.isDraft ? ' · draft' : ''
-  return ` · ${ciLabel(pr.ci)} · ${formatAge(now - pr.createdAt)}${draft}`
+  return ` · ${ciLabel(pr.ci)} · ${mergeLabel(pr.merge)} · ${formatAge(now - pr.createdAt)}${draft}`
 }
 
 // Refreshes after GH_DELAY_MS. With `isShared`, it also stamps the store as that
@@ -659,12 +687,22 @@ export const register: Register = on => {
         {failed}
         {shown.map(pr => {
           const key = prKey(pr.repo, pr.number)
+          const label = `${key} ${pr.title}`
           return (
             <Box>
-              <Text>
-                <Link href={pr.url} label={`${key} ${pr.title}`} />
-                <Text dimColor>{row(pr, now)} </Text>
-              </Text>
+              {pr.merge === 'conflicts' ? (
+                <Text color="red">
+                  <Link href={pr.url}>
+                    <Text color="red">{label}</Text>
+                  </Link>
+                  {row(pr, now)}{' '}
+                </Text>
+              ) : (
+                <Text>
+                  <Link href={pr.url} label={label} />
+                  <Text dimColor>{row(pr, now)} </Text>
+                </Text>
+              )}
               <Button
                 key={`dismiss:${key}`}
                 label="Dismiss"

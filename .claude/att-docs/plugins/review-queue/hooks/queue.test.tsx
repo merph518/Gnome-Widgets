@@ -15,6 +15,8 @@ import {
   isGhPrChange,
   labelTrigger,
   listArgv,
+  mergeLabel,
+  mergeState,
   parseCloses,
   parseDismissed,
   parsePrList,
@@ -53,6 +55,15 @@ test('any failure reads as failing, ahead of a check still going', () => {
   expect(ciState([{ state: 'FAILURE' }, { status: 'QUEUED' }])).toBe('failing')
 })
 
+test('only a clear answer reads as mergeable or conflicts', () => {
+  expect(mergeState('MERGEABLE')).toBe('mergeable')
+  expect(mergeState('CONFLICTING')).toBe('conflicts')
+  for (const value of ['UNKNOWN', '', 'other', null, undefined, true]) expect(mergeState(value)).toBe('unknown')
+  expect(mergeLabel('conflicts')).toBe('conflicts')
+  expect(mergeLabel('unknown')).toBe('merge unknown')
+  expect(mergeLabel(undefined)).toBe('merge unknown')
+})
+
 test('gh pr list output is read into pull requests', () => {
   const out = JSON.stringify([
     {
@@ -61,6 +72,7 @@ test('gh pr list output is read into pull requests', () => {
       url: 'https://github.com/o/r/pull/7',
       createdAt: '2026-11-17T10:00:00Z',
       isDraft: true,
+      mergeable: 'CONFLICTING',
       statusCheckRollup: [done('SUCCESS')],
     },
     { title: 'no number' },
@@ -74,6 +86,7 @@ test('gh pr list output is read into pull requests', () => {
       createdAt: Date.parse('2026-11-17T10:00:00Z'),
       isDraft: true,
       ci: 'passing',
+      merge: 'conflicts',
     },
   ])
   expect(parsePrList('[]', 'r')).toEqual([])
@@ -86,7 +99,7 @@ test('the list command asks one repository for open pull requests with the label
   expect(argv.slice(0, 3)).toEqual(['gh', 'pr', 'list'])
   expect(argv).toContain('merph518/Laundry-Bot')
   expect(argv).toContain('Manual Review Needed')
-  expect(argv.join(' ')).toMatch(/statusCheckRollup/)
+  expect(argv.join(' ')).toMatch(/mergeable,statusCheckRollup/)
 })
 
 test('consumers.json is read into repository names, and a bad file into null', () => {

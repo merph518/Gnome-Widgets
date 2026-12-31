@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.11](https://github.com/merph518/Overmind-Mod/compare/v0.32.10...v0.32.11) (2026-12-31)
+
+
+### Features
+
+* show merge state in the review-queue band, conflicts in red ([3bb2442](https://github.com/merph518/Overmind-Mod/commit/3bb2442f22a3fe7240acbcdcbb4867985d47e280)), refs [#139](https://github.com/merph518/Overmind-Mod/issues/139)
+* show merge state in the review-queue band, conflicts in red ([#139](https://github.com/merph518/Overmind-Mod/issues/139)) ([5716134](https://github.com/merph518/Overmind-Mod/commit/5716134ed9974e68781d7a51f3d51d915ae5b0f1))
+
 ## [0.32.10](https://github.com/merph518/Overmind-Mod/compare/v0.32.9...v0.32.10) (2026-12-30)
 
 
